@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { ArrowUpRight, ChevronDown, Fan, Lamp, Link2, Minus, PackageOpen, Plus, RefreshCw, Search, Sofa, Sparkles, Tv, WashingMachine } from 'lucide-react';
 import { budgetProfiles, quantityForTier, quotesForTier } from '@shared/budgetProfiles';
 import { brandLabel, productClass, productProvenance } from '@shared/brands';
-import { formatDimensions, itemSpecifications } from '@shared/itemSpecifications';
+import { formatDimensions, itemSpecifications, tierDescription } from '@shared/itemSpecifications';
 import { enclosureAdvice, isFlexibleEnclosure, purchaseName } from '@shared/showerEnclosure';
 import { BrandGuide } from './BrandGuide';
 import { BudgetCriteria } from './BudgetSettings';
@@ -15,7 +15,7 @@ import { MoveItemDialog } from './ItemLocation';
 import { lineCount, ProjectAtlas, projectRooms, unassignedRoomId } from './ProjectAtlas';
 import { inventoryPath, Link, navigate, projectPath } from './navigation';
 import { QuoteJob } from './QuoteProgress';
-import { SpecificationField, specificationError, specificationLines } from './SpecificationField';
+import { ArticleFields, readArticleFields, type ArticleDetails } from './ArticleFields';
 import SplitItemDialog from './SplitItemDialog';
 import { streamPost } from './streamApi';
 import { ApiError, Modal, money, Notice, post, Spinner } from './ui';
@@ -91,7 +91,7 @@ function PlannerTotal({ id, label, items, tier, hasDraft }: { id?: string; label
 }
 
 export default function Inventory({ project, roomId, tier, onTierChange, active, pendingCount, saving, bulkScope, savingItemId,
-  onSaveQuantity, onSaveSpecifications, onMoveItem, onItemMoved, onOpenQuote, onEnterQuoteUrl, onBulkQuote, onItemAdded, onItemSplit, notice, activity, updateActivity }: {
+  onSaveQuantity, onSaveDetails, onMoveItem, onItemMoved, onOpenQuote, onEnterQuoteUrl, onBulkQuote, onItemAdded, onItemSplit, notice, activity, updateActivity }: {
   project: FurnishingProject;
   roomId?: string;
   tier: BudgetTier;
@@ -102,7 +102,7 @@ export default function Inventory({ project, roomId, tier, onTierChange, active,
   bulkScope: BulkScope | null;
   savingItemId: string | null;
   onSaveQuantity: (itemId: string, qty: number) => Promise<void>;
-  onSaveSpecifications: (itemId: string, specifications: string[]) => Promise<void>;
+  onSaveDetails: (itemId: string, details: Partial<ArticleDetails>) => Promise<void>;
   onMoveItem: (itemId: string, zoneId: string) => Promise<void>;
   onItemMoved: (item: CatalogItem, zoneId: string) => void;
   onOpenQuote: (item: CatalogItem, productUrl?: string) => void;
@@ -133,7 +133,7 @@ export default function Inventory({ project, roomId, tier, onTierChange, active,
     if (filters.status === 'pending' && quotes.length) return false;
     if (filters.status === 'quoted' && !quotes.length) return false;
     return !query || normalizeSearch([
-      purchaseName(item, tier), brandLabel(quotes[0]), ...itemSpecifications(item, tier),
+      purchaseName(item, tier), item.articleType, brandLabel(quotes[0]), ...itemSpecifications(item, tier),
       ...quotes.flatMap(({ storeName, title }) => [storeName, title]),
     ].join(' ')).includes(query);
   });
@@ -266,7 +266,7 @@ export default function Inventory({ project, roomId, tier, onTierChange, active,
                     <InventoryItem key={item.id} item={item} tier={tier} disabled={saving} saving={savingItemId === item.id}
                       draft={drafts[`${tier}:${item.id}`]} onChange={(value) => changeDraft(item, value)} onSave={(value) => save(item, value)}
                       onQuote={(url) => onOpenQuote(item, url)} onEnterQuoteUrl={() => onEnterQuoteUrl(item)} onSplit={() => setSplitItem(item)}
-                      onMove={() => setMovingItem(item)} onEditSpecifications={() => setSpecificationItem(item)}
+                      onMove={() => setMovingItem(item)} onEditDetails={() => setSpecificationItem(item)}
                       updateActivity={updateActivity?.itemId === item.id && updateActivity.tier === tier ? updateActivity : undefined} />
                   ))}</ul>
                 </div>
@@ -286,8 +286,8 @@ export default function Inventory({ project, roomId, tier, onTierChange, active,
         setShowManualForm(false);
         navigate(inventoryPath(project.id, item.zoneId || unassignedRoomId));
       }} />}
-      {specificationItem && <EditSpecificationsDialog item={specificationItem} tier={tier} onDismiss={() => setSpecificationItem(null)}
-        onSave={(lines) => onSaveSpecifications(specificationItem.id, lines)} />}
+      {specificationItem && <EditArticleDialog item={specificationItem} onDismiss={() => setSpecificationItem(null)}
+        onSave={(details) => onSaveDetails(specificationItem.id, details)} />}
       {movingItem && <MoveItemDialog item={movingItem} zones={project.zones} onClose={() => setMovingItem(null)}
         onSave={(zoneId) => onMoveItem(movingItem.id, zoneId)} onMoved={(zoneId) => {
           onItemMoved(movingItem, zoneId);
@@ -306,7 +306,7 @@ export default function Inventory({ project, roomId, tier, onTierChange, active,
   );
 }
 
-function InventoryItem({ item, tier, draft, disabled, saving, onChange, onSave, onQuote, onEnterQuoteUrl, onSplit, onMove, onEditSpecifications, updateActivity }: {
+function InventoryItem({ item, tier, draft, disabled, saving, onChange, onSave, onQuote, onEnterQuoteUrl, onSplit, onMove, onEditDetails, updateActivity }: {
   item: CatalogItem;
   tier: BudgetTier;
   draft?: string;
@@ -318,7 +318,7 @@ function InventoryItem({ item, tier, draft, disabled, saving, onChange, onSave, 
   onEnterQuoteUrl: () => void;
   onSplit: () => void;
   onMove: () => void;
-  onEditSpecifications: () => void;
+  onEditDetails: () => void;
   updateActivity?: QuoteActivity;
 }) {
   const [error, setError] = useState('');
@@ -361,7 +361,8 @@ function InventoryItem({ item, tier, draft, disabled, saving, onChange, onSave, 
         <span className="item-icon"><Icon size={17} aria-hidden="true" /></span>
         <div>
           <h3>{name}</h3>
-          <p className="item-spec-preview">{specs[0] ?? 'Especificaciones por completar'}</p>
+          {item.articleType && <p>Tipo · {item.articleType}</p>}
+          {specs[0] && <p className="item-spec-preview">{specs[0]}</p>}
           {quote ? <><p>{quote.title}</p><QuoteStoreLink quote={quote} itemName={name} showAddress={false} /></>
             : <p>{item.unquotedReason || 'Sin oferta guardada'}</p>}
           {item.id === 'i-freight' && item.category === 'logistica' && !quote &&
@@ -401,6 +402,8 @@ function InventoryItem({ item, tier, draft, disabled, saving, onChange, onSave, 
         <button type="button" className={`button button-small ${quote ? 'button-secondary' : 'button-primary'}`} disabled={disabled} onClick={() => onQuote()} aria-label={`${quote ? 'Actualizar' : 'Cotizar'} ${name}`}>
           {quote ? 'Actualizar' : 'Cotizar'}
         </button>
+        <button type="button" className="text-action" disabled={disabled} aria-label={`Editar ficha de ${name}`}
+          onClick={onEditDetails}>Editar ficha</button>
         <button type="button" className="planner-item-more" aria-expanded={showDetails} aria-controls={detailsId}
           aria-label={`Ficha y opciones de ${name}`} onClick={() => setShowDetails(!showDetails)}>Ficha y opciones <ChevronDown size={13} aria-hidden="true" /></button>
       </div>
@@ -412,8 +415,6 @@ function InventoryItem({ item, tier, draft, disabled, saving, onChange, onSave, 
           : <p>Agregá material, medidas u otros detalles para orientar la búsqueda.</p>}
         {item.notes && !specs.includes(item.notes) && <p>{item.notes}</p>}
         {isFlexibleEnclosure(item) && <p>{enclosureAdvice(tier)}</p>}
-        <button type="button" className="text-action" disabled={disabled} aria-label={`Editar especificaciones de ${name}`}
-          onClick={onEditSpecifications}>Editar especificaciones</button>
       </section>
       <ItemBudgetComparison item={item} tier={tier} />
       {quote && <>
@@ -467,29 +468,25 @@ function ItemBudgetComparison({ item, tier }: { item: CatalogItem; tier: BudgetT
   </section>;
 }
 
-function EditSpecificationsDialog({ item, tier, onDismiss, onSave }: {
+function EditArticleDialog({ item, onDismiss, onSave }: {
   item: CatalogItem;
-  tier: BudgetTier;
   onDismiss: () => void;
-  onSave: (lines: string[]) => Promise<void>;
+  onSave: (details: Partial<ArticleDetails>) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const lines = specificationLines(new FormData(form).get('edit-specifications'));
-    const invalid = specificationError(lines);
-    if (invalid) {
-      setError(invalid);
-      form.querySelector('textarea')?.focus();
-      return;
-    }
+    const details = readArticleFields(new FormData(event.currentTarget), 'edit', item);
     setBusy(true);
     setError('');
     try {
-      await onSave(lines);
+      const changes: Partial<ArticleDetails> = {};
+      if (details.name !== item.name) changes.name = details.name;
+      if (details.articleType !== (item.articleType ?? '')) changes.articleType = details.articleType;
+      if (Object.keys(details.descriptionsByTier ?? {}).length) changes.descriptionsByTier = details.descriptionsByTier;
+      if (Object.keys(changes).length) await onSave(changes);
       onDismiss();
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : 'No se pudieron guardar las especificaciones. Intentá de nuevo.');
@@ -498,15 +495,14 @@ function EditSpecificationsDialog({ item, tier, onDismiss, onSave }: {
     }
   }
 
-  return <Modal title="Editar especificaciones" onDismiss={onDismiss} busy={busy}>
-    <p className="quote-item-title">{purchaseName(item, tier)} · {budgetProfiles[tier].label}</p>
-    <p className="quote-tier-label">La IA usará esta ficha en la próxima búsqueda de esta gama.</p>
+  return <Modal title="Editar ficha del artículo" onDismiss={onDismiss} busy={busy}>
     <form className="manual-form" onSubmit={save}>
-      <SpecificationField id="edit-specifications" lines={itemSpecifications(item, tier)} busy={busy} />
+      <ArticleFields prefix="edit" item={item} busy={busy} autoFocus />
+      <small>Al cambiar el artículo o el tipo, las tres gamas quedan por cotizar. Al cambiar una descripción, solo esa gama queda por cotizar.</small>
       {error && <Notice>{error}</Notice>}
       <div className="button-row modal-actions">
         <button type="button" className="button button-secondary" onClick={onDismiss} disabled={busy}>Cancelar</button>
-        <button type="submit" className="button button-primary" disabled={busy}>{busy ? <><Spinner /> Guardando…</> : 'Guardar especificaciones'}</button>
+        <button type="submit" className="button button-primary" disabled={busy}>{busy ? <><Spinner /> Guardando…</> : 'Guardar ficha'}</button>
       </div>
     </form>
   </Modal>;
@@ -525,24 +521,12 @@ function ManualItemDialog({ project, defaultZone, onDismiss, onSuccess }: {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const name = String(data.get('name')).trim();
-    if (name.length < 2) {
-      setError('Escribe un nombre de al menos dos caracteres.');
-      return;
-    }
-    const specifications = specificationLines(data.get('item-specifications'));
-    const invalid = specificationError(specifications);
-    if (invalid) {
-      setError(invalid);
-      event.currentTarget.querySelector<HTMLTextAreaElement>('textarea[name="item-specifications"]')?.focus();
-      return;
-    }
     setBusy(true);
     setError('');
     try {
       const result = await post<{ project: FurnishingProject; item: CatalogItem }>(`/api/projects/${project.id}/items`, {
-        name, qty: Number(data.get('qty')), zoneId: String(data.get('zoneId') ?? ''),
-        notes: String(data.get('notes')).trim(), specifications, purchaseUnit: String(data.get('purchaseUnit')), requestId,
+        ...readArticleFields(data, 'item'), qty: Number(data.get('qty')), zoneId: String(data.get('zoneId') ?? ''),
+        notes: String(data.get('notes')).trim(), purchaseUnit: String(data.get('purchaseUnit')), requestId,
       });
       onSuccess(result.project, result.item);
     } catch (cause) {
@@ -555,8 +539,7 @@ function ManualItemDialog({ project, defaultZone, onDismiss, onSuccess }: {
 
   return <Modal title="Agregar artículo" onDismiss={onDismiss} busy={busy}>
     <form className="manual-form" onSubmit={submit}>
-      <label htmlFor="item-name">Nombre</label>
-      <input id="item-name" name="name" placeholder="Ej. Mamparas para ducha" minLength={2} maxLength={120} autoFocus required readOnly={busy} />
+      <ArticleFields prefix="item" busy={busy} autoFocus />
       <div className="manual-fields">
         <div>
           <label htmlFor="item-zone">Espacio</label>
@@ -578,7 +561,6 @@ function ManualItemDialog({ project, defaultZone, onDismiss, onSuccess }: {
         <label><input type="radio" name="purchaseUnit" value="unit" defaultChecked disabled={busy} /> Por unidad</label>
         <label><input type="radio" name="purchaseUnit" value="set" disabled={busy} /> Por juego</label>
       </fieldset>
-      <SpecificationField id="item-specifications" busy={busy} />
       <label htmlFor="item-notes">Notas <span>(opcional)</span></label>
       <textarea id="item-notes" name="notes" rows={2} maxLength={500} placeholder="Ej. Falta confirmar el acceso de entrega" readOnly={busy} />
       {error && <Notice>{error}</Notice>}
@@ -633,7 +615,8 @@ export function QuoteDialog({ projectId, item, tier, onSearch, onDismiss, onSucc
   return (
     <Modal title={hasQuote ? 'Cambiar ficha del producto' : 'Cotizar artículo'} onDismiss={onDismiss} busy={busy}>
       <p className="quote-item-title">{purchaseName(item, tier)} · Precio por {isPurchaseSet(item) ? 'juego' : 'unidad'}</p>
-      <p className="quote-tier-label">{budgetProfiles[tier].label}</p>
+      <p className="quote-tier-label">{budgetProfiles[tier].label}{item.articleType && ` · Tipo: ${item.articleType}`}</p>
+      {tierDescription(item, tier) && <p className="quote-tier-label">{tierDescription(item, tier)}</p>}
       {activity?.search ? <SearchFindings search={activity.search} busy={busy} onUse={submit} /> : activity && <div className="quote-single-progress" role="status"><QuoteJob activity={activity} single /></div>}
       {error && error !== activity?.search?.detail && <Notice>{error}</Notice>}
       <div className="button-row modal-actions">

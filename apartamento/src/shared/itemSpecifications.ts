@@ -5,6 +5,18 @@ import type { BudgetTier, CatalogItem } from './types.js';
 export const MAX_SPECIFICATIONS = 12;
 export const MAX_SPECIFICATION_LENGTH = 180;
 
+export const MAX_ARTICLE_TYPE = 120;
+// Existing descriptions can contain twelve full specification lines and their separators.
+export const MAX_DESCRIPTION = MAX_SPECIFICATIONS * (MAX_SPECIFICATION_LENGTH + 1) - 1;
+
+export function tierDescription(item: CatalogItem, tier: BudgetTier) {
+  return item.descriptionsByTier?.[tier] ?? (item.specificationsByTier?.[tier] ?? item.specifications ?? []).join('\n');
+}
+
+export function sameArticleCriteria(a: CatalogItem, b: CatalogItem, tier: BudgetTier) {
+  return a.name === b.name && (a.articleType ?? '') === (b.articleType ?? '') && tierDescription(a, tier) === tierDescription(b, tier);
+}
+
 const catalogSpecifications: Record<string, string[]> = {
   'i-refri': ['Tipo: refrigeradora con congelador para el nicho de la cocina.', 'Instalación: comprobar ventilación y apertura de puerta.'],
   'i-micro': ['Tipo: microondas para colocar sobre la encimera.', 'Capacidad y potencia: según el modelo.', 'Instalación: comprobar espacio libre y ventilación.'],
@@ -45,8 +57,9 @@ const enclosureSpecifications: Record<BudgetTier, string[]> = {
 };
 
 export function itemSpecifications(item: CatalogItem, tier: BudgetTier): string[] {
-  const saved = item.specificationsByTier?.[tier] ?? item.specifications;
-  if (saved?.length) return saved;
+  const description = tierDescription(item, tier);
+  if (description) return description.split(/\r?\n/).filter(Boolean);
+  if (item.articleType) return [];
   if (isFlexibleEnclosure(item)) return enclosureSpecifications[tier];
   const specs = catalogSpecifications[item.id];
   if (specs) {

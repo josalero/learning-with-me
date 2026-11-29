@@ -5,6 +5,7 @@ export type ParsedOffer = {
   title: string;
   brand?: string;
   description?: string;
+  attributes?: string[];
   priceCrc?: number;
   priceUsd?: number;
   currency?: string;
@@ -15,7 +16,7 @@ export type ParsedOffer = {
   dimensions?: CatalogItem['dimsM'];
 };
 
-type ProductDetails = Pick<ParsedOffer, 'title' | 'brand' | 'description' | 'productUrl' | 'review' | 'modelIds' | 'dimensions'>;
+type ProductDetails = Pick<ParsedOffer, 'title' | 'brand' | 'description' | 'attributes' | 'productUrl' | 'review' | 'modelIds' | 'dimensions'>;
 const lengthUnits: Record<string, number> = { mtr: 1, m: 1, cmt: .01, cm: .01, mmt: .001, mm: .001, inh: .0254, in: .0254 };
 
 function metres(measure: unknown) {
@@ -88,11 +89,24 @@ function productDetails(product: Record<string, unknown>, pageUrl: string, pageT
     const id = String(value).toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (id.length >= 5 && id.length <= 25 && /\d/.test(id)) modelIds.add(id);
   }
+  const attributes: string[] = [];
+  for (const key of ['material', 'size', 'color', 'model', 'sku']) {
+    const value = product[key];
+    if (typeof value === 'string' || typeof value === 'number') attributes.push(`${key}: ${value}`);
+  }
+  for (const property of [product.additionalProperty].flat().slice(0, 40)) {
+    if (!property || typeof property !== 'object') continue;
+    const { name, value, unitText } = property as Record<string, unknown>;
+    if (typeof name === 'string' && (typeof value === 'string' || typeof value === 'number')) {
+      attributes.push(`${name}: ${value}${typeof unitText === 'string' ? ' ' + unitText : ''}`);
+    }
+  }
   return {
     title: typeof product.name === 'string' ? cheerio.load(product.name.replaceAll('<', '&lt;'), {}, false).text() : pageTitle,
     description: typeof product.description === 'string' ? cheerio.load(product.description, {}, false).text().slice(0,4000) : undefined,
     brand: typeof product.brand === 'string' ? product.brand : product.brand !== null && typeof product.brand === 'object' && typeof (product.brand as { name?: unknown }).name === 'string' ? (product.brand as { name: string }).name : undefined,
     productUrl: pageUrl,
+    attributes,
     modelIds: [...modelIds],
     dimensions: { w: metres(product.width), h: metres(product.height), d: metres(product.depth) },
     review: validRating ? { rating: scaled, count, sourceUrl: pageUrl } : undefined,

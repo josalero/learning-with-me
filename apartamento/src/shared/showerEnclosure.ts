@@ -8,7 +8,7 @@ const enclosureNames: Record<BudgetTier, string> = {
 };
 
 export function isFlexibleEnclosure(item: CatalogItem) {
-  return item.id === 'i-bath-enclosure' || /^(cierre|cerramiento) (de|para) (la )?ducha$/.test(normalizeSearch(item.name));
+  return !item.articleType && (item.id === 'i-bath-enclosure' || /^(cierre|cerramiento) (de|para) (la )?ducha$/.test(normalizeSearch(item.name)));
 }
 
 export function purchaseName(item: CatalogItem, tier: BudgetTier) {

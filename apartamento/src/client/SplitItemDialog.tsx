@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
 import type { CatalogItem, FurnishingProject, ProjectZone } from '@shared/types';
 import { ItemZonePicker, unassignedLabel } from './ItemLocation';
-import { SpecificationField, specificationError, specificationLines } from './SpecificationField';
+import { ArticleFields, readArticleFields } from './ArticleFields';
 import { ApiError, Modal, Notice, post, Spinner } from './ui';
 
 export default function SplitItemDialog({ projectId, item, zones, onClose, onSaved }: {
@@ -21,16 +21,8 @@ export default function SplitItemDialog({ projectId, item, zones, onClose, onSav
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const components = parts.map((id) => ({
-      name: String(data.get(`part-${id}`) ?? '').trim(), qty: Number(data.get(`qty-${id}`)), zoneId: data.get(`zone-${id}`),
-      specifications: specificationLines(data.get(`specifications-${id}`)),
+      ...readArticleFields(data, `part-${id}`), qty: Number(data.get(`qty-${id}`)), zoneId: data.get(`zone-${id}`),
     }));
-    const invalidSpecifications = components.findIndex(({ specifications }) => specificationError(specifications));
-    if (invalidSpecifications >= 0) {
-      setError(`Artículo ${invalidSpecifications + 1}. ${specificationError(components[invalidSpecifications]!.specifications)}`);
-      const field = event.currentTarget.elements.namedItem(`specifications-${parts[invalidSpecifications]}`);
-      if (field instanceof HTMLElement) field.focus();
-      return;
-    }
     const firstUnassigned = components.findIndex(({ zoneId }) => zoneId === null);
     if (firstUnassigned >= 0) {
       setError(`Elegí el espacio del artículo ${firstUnassigned + 1}.`);
@@ -56,12 +48,12 @@ export default function SplitItemDialog({ projectId, item, zones, onClose, onSav
       <fieldset disabled={busy} className="split-parts">
         <legend className="sr-only">Artículos del conjunto</legend>
         {parts.map((id, index) => <div key={id} className="split-part">
-          <label>Artículo {index + 1}<input autoFocus={index === 0} name={`part-${id}`} required minLength={2} maxLength={120} /></label>
+          <strong>Artículo {index + 1}</strong>
+          <ArticleFields prefix={`part-${id}`} busy={busy} autoFocus={index === 0} />
           <label>Cantidad<span className="sr-only"> del artículo {index + 1}</span><input name={`qty-${id}`} type="number" min={1} max={999} defaultValue={item.qty} required /></label>
           <button type="button" className="icon-button" disabled={parts.length <= 2} aria-label={`Quitar artículo ${index + 1}`}
             onClick={() => setParts((current) => current.filter((value) => value !== id))}><X size={17} aria-hidden="true" /></button>
           <ItemZonePicker name={`zone-${id}`} label={`Espacio del artículo ${index + 1}`} zones={zones} disabled={busy} />
-          <SpecificationField id={`specifications-${id}`} label={`Especificaciones del artículo ${index + 1}`} compact busy={busy} />
         </div>)}
       </fieldset>
       {error && <Notice>{error}</Notice>}

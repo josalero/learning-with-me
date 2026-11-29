@@ -30,7 +30,7 @@ import { syncAllProjectsFxRate } from '../services/fxProjectSync.js';
 import { loadOwnedProject, projectFromRow, saveProjectPayload } from '../services/projects.js';
 import { ProgressError, respondWithProgress } from '../services/progress.js';
 import { projectStats } from '../../shared/projectStats.js';
-import { MAX_SPECIFICATIONS, MAX_SPECIFICATION_LENGTH } from '../../shared/itemSpecifications.js';
+import { MAX_ARTICLE_TYPE, MAX_DESCRIPTION, MAX_SPECIFICATIONS, MAX_SPECIFICATION_LENGTH, sameArticleCriteria } from '../../shared/itemSpecifications.js';
 import { normalizeSearch } from '../../shared/search.js';
 import {
   attachQuoteToProject,
@@ -117,17 +117,19 @@ const manualItemSchema = z.object({
   zoneId: z.string().max(80),
   qty: z.number().int().min(1).max(999),
   notes: z.string().trim().max(500).optional(),
+  articleType: z.string().trim().max(MAX_ARTICLE_TYPE).optional(),
+  descriptionsByTier: z.record(z.enum(BUDGET_TIERS), z.string().trim().max(MAX_DESCRIPTION)).optional(),
   specifications: z.array(z.string().trim().min(1).max(MAX_SPECIFICATION_LENGTH)).min(1).max(MAX_SPECIFICATIONS).optional(),
   purchaseUnit: z.enum(['unit', 'set']).optional(),
   requestId: z.string().regex(/^[0-9a-f]{32}$/).optional(),
 });
 const splitItemSchema = z.object({
-  components: z.array(manualItemSchema.pick({ name: true, qty: true, zoneId: true, specifications: true }).partial({ zoneId: true })).min(2).max(12),
+  components: z.array(manualItemSchema.pick({ name: true, qty: true, zoneId: true, specifications: true, articleType: true, descriptionsByTier: true }).partial({ zoneId: true })).min(2).max(12),
 });
-const itemEditSchema = manualItemSchema.pick({ qty: true, zoneId: true, specifications: true }).extend({
+const itemEditSchema = manualItemSchema.pick({ name: true, qty: true, zoneId: true, specifications: true, articleType: true, descriptionsByTier: true }).extend({
   tier: z.enum(BUDGET_TIERS),
-}).partial().strict().refine(({ qty, zoneId, specifications }) =>
-  qty !== undefined || zoneId !== undefined || specifications !== undefined);
+}).partial().strict().refine((edit) =>
+  Object.keys(edit).some((key) => key !== 'tier'));
 
 export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/auth/login', async (request, reply) => {
@@ -381,7 +383,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
     if (!params.success) return reply.code(404).send({ error: 'No se encontró el proyecto.' });
     const input = manualItemSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Revisa el nombre, el espacio, la cantidad y las especificaciones del artículo.' });
-    const { name, qty, zoneId, notes, specifications, purchaseUnit, requestId } = input.data;
+    const { name, qty, zoneId, notes, specifications, articleType, descriptionsByTier, purchaseUnit, requestId } = input.data;
     const id = `manual-${requestId ?? randomUUID()}`;
     const result = await getDb().transaction(async (tx) => {
       const project = await loadOwnedProject(tx, user.workspaceId, params.data.projectId, true);
@@ -390,7 +392,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
       if (existing) return { status: 'existing', project, item: existing } as const;
       if (zoneId && !project.zones.some((zone) => zone.id === zoneId)) return { status: 'invalid-zone' } as const;
       const item: CatalogItem = {
-        id, name, qty, zoneId, notes: notes || undefined, specifications, purchaseUnit, category: 'equipamiento', quotes: [],
+        id, name, qty, zoneId, notes: notes || undefined, specifications, articleType, descriptionsByTier, purchaseUnit, category: 'equipamiento', quotes: [],
         unquotedReason: 'Pendiente de buscar precios en las tiendas registradas.',
       };
       const updated = { ...project, items: [...project.items, item] };
@@ -410,7 +412,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
     const input = itemEditSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Revisa el espacio, las especificaciones o la cantidad. La cantidad debe ser un entero entre 1 y 999.' });
     const { projectId, itemId } = params.data;
-    const { zoneId, qty, tier, specifications } = input.data;
+    const { name, zoneId, qty, tier, specifications, articleType, descriptionsByTier } = input.data;
     const updated = await getDb().transaction(async (tx) => {
       const project = await loadOwnedProject(tx, user.workspaceId, projectId, true);
       const index = project?.items.findIndex(({ id }) => id === itemId) ?? -1;
@@ -418,22 +420,26 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
       if (zoneId && !project.zones.some(({ id }) => id === zoneId)) return { invalidZone: true } as const;
       const item = project.items[index]!;
       if (item.id === 'i-laundry-tower' && qty !== undefined && qty !== 1) return { fixedQuantity: true } as const;
-      const next: CatalogItem = { ...item, zoneId: zoneId ?? item.zoneId };
+      let next: CatalogItem = { ...item, zoneId: zoneId ?? item.zoneId, name: name ?? item.name };
+      if (articleType !== undefined) next.articleType = articleType;
+      if (descriptionsByTier) next.descriptionsByTier = { ...item.descriptionsByTier, ...descriptionsByTier };
       if (qty !== undefined) {
         if (tier) next.quantityByTier = { ...item.quantityByTier, [tier]: qty };
         else next.qty = qty;
       }
       if (specifications) {
-        if (tier) next.specificationsByTier = { ...item.specificationsByTier, [tier]: specifications };
-        else next.specifications = specifications;
+        if (tier) {
+          next.specificationsByTier = { ...item.specificationsByTier, [tier]: specifications };
+          if (next.descriptionsByTier) next.descriptionsByTier = { ...next.descriptionsByTier, [tier]: specifications.join('\n') };
+        } else next.specifications = specifications;
       }
-      if (next.qty !== item.qty || next.zoneId !== item.zoneId || (tier && qty !== undefined) || specifications) {
-        const items = project.items.slice();
-        items[index] = next;
-        await saveProjectPayload(tx, { ...project, items });
+      for (const level of BUDGET_TIERS) {
+        if (!sameArticleCriteria(item, next, level)) next = replaceTierQuotes(next, level, []);
       }
-      return { qty: next.qty, zoneId: next.zoneId, quantityByTier: next.quantityByTier,
-        specifications: next.specifications, specificationsByTier: next.specificationsByTier };
+      const items = project.items.slice();
+      items[index] = next;
+      await saveProjectPayload(tx, { ...project, items });
+      return next;
     });
     if (updated && 'invalidZone' in updated) return reply.code(400).send({ error: 'El ambiente seleccionado no pertenece a este proyecto.' });
     if (updated && 'fixedQuantity' in updated) return reply.code(400).send({ error: 'La lavandería tiene espacio para un solo centro de lavado.' });
@@ -462,8 +468,8 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
         return { error: 'Elige ambientes que pertenezcan a este proyecto.' };
       }
       const components = parsed.data.components.map((component) => ({ ...component, zoneId: component.zoneId ?? bundle.zoneId, id: randomUUID() }));
-      if (new Set(components.map(({ name, zoneId }) => JSON.stringify([normalizeSearch(name), zoneId]))).size !== components.length) {
-        return { error: 'Los artículos de un mismo ambiente deben tener nombres distintos.' };
+      if (new Set(components.map(({ name, articleType, zoneId }) => JSON.stringify([normalizeSearch(name), normalizeSearch(articleType ?? ''), zoneId]))).size !== components.length) {
+        return { error: 'Los artículos de un mismo ambiente deben distinguirse por su nombre o tipo.' };
       }
       const next = itemizeBundle(project, bundle, components);
       await saveProjectPayload(tx, next);
@@ -511,7 +517,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
           await db.transaction(async (tx) => {
             const latest = await loadOwnedProject(tx, user.workspaceId, project.id, true);
             const current = latest?.items.find((i) => i.id === itemId);
-            if (!latest || !current || quotesForTier(current, tier)[0]?.id !== quotesForTier(item, tier)[0]?.id
+            if (!latest || !current || !sameArticleCriteria(current, item, tier) || quotesForTier(current, tier)[0]?.id !== quotesForTier(item, tier)[0]?.id
               || (current.lastSearch?.[tier]?.checkedAt ?? '') > search.checkedAt) {
               throw new ProgressError(409, 'Otra ejecución actualizó este artículo. Recarga el inventario para ver el resultado.');
             }
@@ -527,7 +533,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
         const latest = await loadOwnedProject(tx, user.workspaceId, projectId, true);
         const current = latest?.items.find(({ id }) => id === itemId);
         if (!latest || !current) return null;
-        if (quotesForTier(current, tier)[0]?.id !== quotesForTier(item, tier)[0]?.id) throw new ProgressError(409, 'Otra ejecución ya actualizó el precio de este artículo.');
+        if (!sameArticleCriteria(current, item, tier) || quotesForTier(current, tier)[0]?.id !== quotesForTier(item, tier)[0]?.id) throw new ProgressError(409, 'Otra ejecución ya actualizó el precio de este artículo.');
         const next = attachQuoteToProject(latest, itemId, quote, alternatives);
         await saveProjectPayload(tx, next);
         return next;
@@ -561,7 +567,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
       const before = new Map(scopeProject.items.map((item) => [item.id, item]));
       const priced = new Map(result.project.items.map((item) => [item.id, item]));
       const changedDuringQuote = (item: CatalogItem, tier: BudgetQuote['tier']) =>
-        quotesForTier(item, tier)[0]?.id !== quotesForTier(before.get(item.id)!, tier)[0]?.id;
+        !sameArticleCriteria(item, before.get(item.id)!, tier) || quotesForTier(item, tier)[0]?.id !== quotesForTier(before.get(item.id)!, tier)[0]?.id;
       const updated = await db.transaction(async (tx) => {
         const latest = await loadOwnedProject(tx, user.workspaceId, projectId, true);
         if (!latest) return null;

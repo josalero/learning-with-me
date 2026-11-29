@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, Boxes, ClipboardCheck, Images, ListChecks, MapPin } from 'lucide-react';
 import { budgetQuoteJobs, primaryBudgetTier, quotesForTier } from '@shared/budgetProfiles';
 import { BUDGET_TIERS, type BudgetQuote, type BudgetTier, type CatalogItem, type FurnishingProject, type QuoteActivity } from '@shared/types';
+import type { ArticleDetails } from './ArticleFields';
 import AirbnbReview from './AirbnbReview';
 import AgentReview from './AgentReview';
 import BudgetSettings from './BudgetSettings';
@@ -54,10 +55,10 @@ export default function Dashboard({ initialProject, view, roomId, ...account }: 
     try { localStorage.setItem(tierKey, next); } catch { /* The current tab still keeps the selection. */ }
   }
 
-  async function editItem(itemId: string, changes: { qty: number; tier: BudgetTier } | { zoneId: string } | { specifications: string[]; tier: BudgetTier }) {
+  async function editItem(itemId: string, changes: { qty: number; tier: BudgetTier } | { zoneId: string } | Partial<ArticleDetails>) {
     setSavingItemId(itemId);
     try {
-      const updated = await api<Pick<CatalogItem, 'qty' | 'zoneId' | 'quantityByTier' | 'specifications' | 'specificationsByTier'>>(`/api/projects/${project.id}/items/${encodeURIComponent(itemId)}`, {
+      const updated = await api<CatalogItem>(`/api/projects/${project.id}/items/${encodeURIComponent(itemId)}`, {
         method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(changes),
       });
       setProject((current) => ({ ...current, items: current.items.map((item) => item.id === itemId ? { ...item, ...updated } : item) }));
@@ -166,7 +167,7 @@ export default function Dashboard({ initialProject, view, roomId, ...account }: 
         project={project} roomId={roomId} tier={tier} onTierChange={chooseTier} active={view === 'inventario'} pendingCount={pending.length}
         saving={bulkScope !== null || updating || quoteItem !== null || savingItemId !== null} bulkScope={bulkScope}
         savingItemId={savingItemId} onSaveQuantity={(itemId, qty) => editItem(itemId, { qty, tier })} onEnterQuoteUrl={setQuoteItem}
-        onSaveSpecifications={(itemId, specifications) => editItem(itemId, { specifications, tier })}
+        onSaveDetails={(itemId, details) => editItem(itemId, details)}
         onMoveItem={(itemId, zoneId) => editItem(itemId, { zoneId })}
         onItemMoved={(item, zoneId) => {
           const label = project.zones.find(({ id }) => id === zoneId)?.labelEs ?? unassignedLabel;

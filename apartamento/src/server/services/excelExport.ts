@@ -162,7 +162,7 @@ function addDetailRows(sheet: ExcelJS.Worksheet, groups: AreaGroup[], tier: Budg
         const state = !quote ? 'Pendiente' : isBudgetQuote ? 'Cotizado' : 'Alternativa';
         const basis = quote ? quoteBasisLabel(quote) ?? 'Sin clasificación' : null;
         const dimensions = formatDimensions(quote?.dimensions);
-        const notes = [...specs, item.notes && !specs.includes(item.notes) ? item.notes : undefined,
+        const notes = [item.articleType && `Tipo: ${item.articleType}`, ...specs, item.notes && !specs.includes(item.notes) ? item.notes : undefined,
           isFlexibleEnclosure(item) ? enclosureAdvice(tier) : undefined,
           quote?.description && `Ficha de tienda · ${quote.description}`, dimensions && `Medidas publicadas · ${dimensions}`,
           !quote ? item.unquotedReason ?? 'Por buscar' : undefined].filter(Boolean).join('\n');

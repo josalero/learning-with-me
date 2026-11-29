@@ -15,6 +15,7 @@ it('searches using specs from the selected tier and gives its verified matches p
   const item = buildNatarundiProject('workspace', 'project').items.find(({ id }) => id === 'i-master-bed')!;
   const preferred = 'https://tienda.example.cr/cama-queen-madera';
   const previous = 'https://tienda.example.cr/cama-queen-metal';
+  item.articleType = 'Queen';
   item.specificationsByTier = { balanced: ['Material: madera.', 'Respaldo: alto.'], premium: ['Material: nogal.'] };
   item.quotes = [{ id: 'old', storeUrl: 'https://tienda.example.cr', storeName: 'Tienda', productUrl: previous,
     title: 'Cama base queen de metal con colchón', priceCrc: 100_000, source: 'store_direct', basis: 'published',
@@ -22,9 +23,21 @@ it('searches using specs from the selected tier and gives its verified matches p
   const search = vi.fn(async (_url, options: RequestInit) => {
     const request = JSON.parse(String(options.body));
     const query = JSON.parse(request.messages[1].content);
+    if (request.response_format) {
+      expect(query.tipo).toBe('Queen');
+      expect(query.descripcion).toBe('Material: madera.\nRespaldo: alto.');
+      const wood = query.ficha.includes('madera');
+      const assessment = {
+        requisitosSinConfirmar: wood ? [] : ['material de madera', 'respaldo alto'],
+        evidenciaRequisitos: wood ? ['queen', 'madera', 'Respaldo alto.'] : ['queen'],
+        evidenciaPreferencias: [],
+      };
+      return Response.json({ choices: [{ message: { content: JSON.stringify(assessment) } }] });
+    }
+    expect(query.tipoRequerido).toBe('Queen');
     expect(query.especificaciones).toEqual(item.specificationsByTier!.balanced);
     expect(query.nivel.label).toBe('Gama media');
-    return Response.json({ choices: [{ message: { content: preferred } }] });
+    return Response.json({ choices: [{ message: { content: [previous, preferred].join('\n') } }] });
   });
   vi.stubGlobal('fetch', search);
   vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl,
@@ -34,7 +47,8 @@ it('searches using specs from the selected tier and gives its verified matches p
     review: { rating: 4.8, count: 50, sourceUrl: productUrl },
   }]);
   const result = await quoteItemOnDemand(item, { tier: 'balanced' });
-  expect(search).toHaveBeenCalledOnce();
+  expect(search).toHaveBeenCalledTimes(3);
+  expect(result.alternatives).toEqual([]);
   expect(result.quote).toMatchObject({ productUrl: preferred, description: 'Respaldo alto.', tier: 'balanced' });
 });
 
@@ -173,4 +187,59 @@ it('saves an available matching price and direct product URL even when the model
   const result = await quoteItemOnDemand({ ...item, quotes:[previous] });
   expect(result.quote).toMatchObject({ productUrl:url, priceCrc:49950, basis:'published' });
   expect(result.quote.review).toBeUndefined();
+});
+
+it('keeps a supplied URL pending when its published evidence cannot confirm the active description', async () => {
+  vi.stubEnv('AI_OFFLINE_STUB', '0');
+  vi.stubEnv('OPENROUTER_API_KEY', 'test-key');
+  const item = buildNatarundiProject('workspace', 'project').items.find(({ id }) => id === 'i-micro')!;
+  item.articleType = 'Encimera';
+  item.descriptionsByTier = { economy: 'Cualquier marca', premium: 'Debe ser el modelo ABC-9000.' };
+  const productUrl = 'https://tienda.example.cr/microondas';
+  vi.mocked(fetchJsonLdOffers).mockResolvedValue([{ title: 'Microondas de encimera', priceCrc: 12000, productUrl }]);
+  const verifier = vi.fn(async (_url, options: RequestInit) => {
+    const request = JSON.parse(String(options.body));
+    expect(request.tools).toBeUndefined();
+    const query = JSON.parse(request.messages[1].content);
+    expect(query.descripcion).toBe(item.descriptionsByTier?.premium);
+    expect(query.ficha).not.toContain('ABC-9000');
+    const verdict = { requisitosSinConfirmar: [], evidenciaRequisitos: ['ABC-9000'], evidenciaPreferencias: [] };
+    return Response.json({ choices: [{ message: { content: JSON.stringify(verdict) } }] });
+  });
+  vi.stubGlobal('fetch', verifier);
+  await expect(quoteItemOnDemand(item, { productUrl, tier: 'premium' })).rejects.toThrow('verificar los requisitos');
+  vi.stubEnv('AI_OFFLINE_STUB', '1');
+  await expect(quoteItemOnDemand(item, { productUrl, tier: 'premium' })).rejects.toThrow('modo sin IA');
+  expect(verifier).toHaveBeenCalledOnce();
+});
+
+it('prefers a confirmed style within the selected tier even when a cheaper product meets the required type', async () => {
+  vi.stubEnv('AI_OFFLINE_STUB', '0');
+  vi.stubEnv('OPENROUTER_API_KEY', 'test-key');
+  const item = buildNatarundiProject('workspace', 'project').items.find(({ id }) => id === 'i-master-bed')!;
+  item.name = 'Cama';
+  item.articleType = 'King';
+  item.descriptionsByTier = { economy: 'De pino', balanced: 'Prefiero estilo hotelero.' };
+  const hotel = 'https://tienda.example.cr/cama-hotel';
+  const plain = 'https://tienda.example.cr/cama-standard';
+  vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl,
+    title: 'Cama King', description: productUrl === hotel ? 'Diseño hotelero.' : 'Diseño clásico.',
+    priceCrc: productUrl === hotel ? 160000 : 120000,
+  }]);
+  vi.stubGlobal('fetch', vi.fn(async (_url, options: RequestInit) => {
+    const request = JSON.parse(String(options.body));
+    const query = JSON.parse(request.messages[1].content);
+    expect(JSON.stringify(query)).not.toContain('pino');
+    const content = request.tools ? [plain, hotel].join('\n') : JSON.stringify({
+      requisitosSinConfirmar: [], evidenciaRequisitos: ['Cama King'],
+      evidenciaPreferencias: query.ficha.includes('hotelero') ? ['Diseño hotelero.'] : [],
+    });
+    return Response.json({ choices: [{ message: { content } }] });
+  }));
+  const result = await quoteItemOnDemand(item, { tier: 'balanced' });
+  expect(result.quote.productUrl).toBe(hotel);
+  vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl,
+    title: 'Cama King', description: 'Diseño clásico.', priceCrc: productUrl === hotel ? 160000 : 120000,
+  }]);
+  expect((await quoteItemOnDemand(item, { tier: 'balanced' })).quote.productUrl).toBe(plain);
 });

@@ -7,7 +7,13 @@ export function namesTelevision(value: string) {
 }
 
 export function isTelevisionRequest(item: CatalogItem) {
-  return item.id === 'i-tv' || item.parentItemId === 'i-tv' || (item.category === 'electronica' && namesTelevision(item.name));
+  return item.id === 'i-tv' || item.parentItemId === 'i-tv' || ((item.category === 'electronica' || !!item.articleType) && namesTelevision(item.name));
+}
+
+function matchesItemName(item: CatalogItem, name: string) {
+  const keywords = normalizeSearch(item.name).split(/[^a-z0-9]+/).filter(word => word.length > 2
+    && !['para', 'con', 'del', 'las', 'los', 'una', 'juego', 'set', 'kit', 'unidad'].includes(word));
+  return keywords.some(word => name.includes(word.replace(/s$/, '')));
 }
 
 // Enforce the purchase unit and options in the original apartment brief on each refresh.
@@ -15,11 +21,13 @@ export function matchesPurchase(item: CatalogItem, title: string, description = 
   const name = normalizeSearch(title);
   const evidence = name + ' ' + normalizeSearch(description);
   if (/\b(juguete|infantil de juguete|para munecas)\b/.test(name)) return false;
+  // A shared type replaces inferred catalog variants. The verifier checks it against the store evidence.
+  if (item.articleType && item.id !== 'i-laundry-tower' && !isTelevisionRequest(item)) return matchesItemName(item, name);
   const enclosure = matchesShowerEnclosure(item, tier, name, evidence);
   if (enclosure !== undefined) return enclosure;
   if (isTelevisionRequest(item)) {
     return namesTelevision(title) && !/^(?:pantalla|tv|televisor) (?:de repuesto|para reemplazo)\b/.test(name)
-      && (item.id !== 'i-tv' || /\b(4[3-9]|50)\b/.test(evidence));
+      && (!!item.articleType || item.id !== 'i-tv' || /\b(4[3-9]|50)\b/.test(evidence));
   }
   switch (item.id) {
     case 'i-laundry-tower': {
@@ -61,9 +69,7 @@ export function matchesPurchase(item: CatalogItem, title: string, description = 
     case 'i-bath-sets': return /ducha|regadera/.test(evidence) && /jabonera/.test(evidence) && /cortina/.test(evidence);
     case 'i-freight': return /flete|transporte|mudanza/.test(name) && /portegolpe/.test(evidence) && /grecia|san jose/.test(evidence);
     default: {
-      const keywords = normalizeSearch(item.name).split(/[^a-z0-9]+/).filter(word => word.length > 2
-        && !['para', 'con', 'del', 'las', 'los', 'una', 'juego', 'set', 'kit', 'unidad'].includes(word));
-      return keywords.some(word => name.includes(word.replace(/s$/, '')));
+      return matchesItemName(item, name);
     }
   }
 }

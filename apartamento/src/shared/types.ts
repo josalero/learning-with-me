@@ -60,12 +60,15 @@ export type CatalogItem = {
   quantityByTier?: Partial<Record<BudgetTier, number>>;
   purchaseUnit?: 'unit' | 'set';
   notes?: string;
+  articleType?: string;
+  descriptionsByTier?: Partial<Record<BudgetTier, string>>;
   specifications?: string[];
   specificationsByTier?: Partial<Record<BudgetTier, string[]>>;
   dimsM?: { w?: number; h?: number; d?: number };
   quotes: LineItemQuote[];
   unquotedReason?: string;
   parentItemId?: string;
+  previousProductUrlsByTier?: Partial<Record<BudgetTier, string[]>>;
   lastSearch?: Partial<Record<BudgetTier, QuoteSearch>>;
 };
 

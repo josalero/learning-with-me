@@ -9,7 +9,7 @@ import { findSimanOffers, simanTerm } from '../scrapers/siman.js';
 import { budgetQuoteJobs, DEFAULT_BUDGET_TIER, primaryBudgetTier, quoteTier, quotesForTier } from '../../shared/budgetProfiles.js';
 import { QUOTE_CONCURRENCY, type BudgetQuote, type BudgetTier, type CatalogItem, type FurnishingProject, type LineItemQuote, type QuoteActivity, type QuoteSearch, type StoreRef } from '../../shared/types.js';
 import { offlineReason } from '../agents/modelRouter.js';
-import { findProductPages } from '../agents/pricingAgent.js';
+import { findProductPages, verifyArticleDetails } from '../agents/pricingAgent.js';
 import { fetchJsonLdOffers } from '../scrapers/fetchPage.js';
 import type { ParsedOffer } from '../scrapers/jsonld-offer.js';
 import { assertPublicHttpUrl, matchesStoreWebsite } from '../scrapers/ssrf-guard.js';
@@ -66,23 +66,35 @@ function offerToQuote(offer: ParsedOffer, usdCrcRate = 0): LineItemQuote | null 
   };
 }
 
-async function quoteFromPage(url: string, usdCrcRate?: number, website?: URL, item?: CatalogItem, tier: BudgetTier = DEFAULT_BUDGET_TIER) {
+type MatchedProduct = PricedProduct & { preferences: number };
+
+async function verifiedOffer(offer: ParsedOffer, item: CatalogItem, tier: BudgetTier, reasons: Set<string>, usdCrcRate?: number): Promise<MatchedProduct | undefined> {
+  for (const axis of ['w', 'h', 'd'] as const) {
+    const maximum = item.dimsM?.[axis];
+    const measurement = offer.dimensions?.[axis];
+    if (maximum !== undefined && (measurement === undefined || measurement - maximum > 1e-6)) return;
+  }
+  if (!matchesPurchase(item, offer.title, offer.description, tier)) return;
+  if (isPurchaseSet(item) && !/\b(juego|set|kit|pack|paquete|combo|vajilla|bateria|piezas|pzas|pzs|pcs)\b/.test(normalizeSearch(offer.title))) return;
+  const quote = offerToQuote(offer, usdCrcRate);
+  if (!quote || quote.availability === 'out_of_stock') return;
+  const check = await verifyArticleDetails(item, tier, offer);
+  if (check.preferences === undefined) {
+    reasons.add(check.reason);
+    return;
+  }
+  return { quote, modelIds: offer.modelIds ?? [], preferences: check.preferences };
+}
+
+async function quoteFromPage(url: string, item: CatalogItem, tier: BudgetTier, reasons: Set<string>, usdCrcRate?: number, website?: URL) {
   const address = assertPublicHttpUrl(url);
-  const offers = item && address.origin === 'https://cr.siman.com' && (!website || matchesStoreWebsite(address, website))
+  const offers = address.origin === 'https://cr.siman.com' && (!website || matchesStoreWebsite(address, website))
     ? await findSimanOffers(item, new URL(address.origin), address)
     : await fetchJsonLdOffers(address.href, website);
-  const products = offers.flatMap((offer): PricedProduct[] => {
-    for (const axis of ['w', 'h', 'd'] as const) {
-      const maximum = item?.dimsM?.[axis];
-      const measurement = offer.dimensions?.[axis];
-      if (maximum !== undefined && (measurement === undefined || measurement - maximum > 1e-6)) return [];
-    }
-    if (item && !matchesPurchase(item, offer.title, offer.description, tier)) return [];
-    if (item && isPurchaseSet(item) && !/\b(juego|set|kit|pack|paquete|combo|vajilla|bateria|piezas|pzas|pzs|pcs)\b/.test(normalizeSearch(offer.title))) return [];
-    const quote = offerToQuote(offer, usdCrcRate);
-    return quote ? [{ quote, modelIds: offer.modelIds ?? [] }] : [];
-  });
-  return products.find(({ quote }) => quote.availability !== 'out_of_stock') ?? products[0];
+  for (const offer of offers) {
+    const product = await verifiedOffer(offer, item, tier, reasons, usdCrcRate);
+    if (product) return product;
+  }
 }
 
 function publicUrl(raw: string) {
@@ -94,7 +106,7 @@ function publicUrl(raw: string) {
   }
 }
 
-type SearchCounts = { queries: number; errors: number; pages: number; unreadable: number };
+type SearchCounts = { queries: number; errors: number; pages: number; unreadable: number; reasons: Set<string> };
 
 async function verifyCandidates(candidates: string[], item: CatalogItem, counts: SearchCounts, tier: BudgetTier, usdCrcRate?: number, website?: URL) {
   const results = await Promise.all([...new Set(candidates)].map(async (candidate) => {
@@ -102,11 +114,11 @@ async function verifyCandidates(candidates: string[], item: CatalogItem, counts:
     if (!url || !productPageUrl(url.href) || url.protocol !== 'https:' || (website && !matchesStoreWebsite(url, website))) return;
     counts.pages++;
     try {
-      const product = await quoteFromPage(url.href, usdCrcRate, website, item, tier);
+      const product = await quoteFromPage(url.href, item, tier, counts.reasons, usdCrcRate, website);
       if (product && product.quote.availability !== 'out_of_stock') return product;
     } catch { counts.unreadable++; }
   }));
-  return results.filter((p): p is PricedProduct => !!p);
+  return results.filter((p): p is MatchedProduct => !!p);
 }
 
 export class UnselectedQuote extends Error {
@@ -121,35 +133,31 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
   const tier = options.tier ?? DEFAULT_BUDGET_TIER;
   const current = quotesForTier(item, tier);
   const report = (stage: QuoteActivity['stage'], detail: string) => options.onActivity?.(quoteActivity(item, stage, detail, tier));
+  const reasons = new Set<string>();
   if (options.productUrl) {
     report('verifying', 'Leyendo el precio publicado en el enlace de la tienda.');
-    const product = await quoteFromPage(options.productUrl, options.usdCrcRate, undefined, item, tier).catch((error: unknown) => {
+    const product = await quoteFromPage(options.productUrl, item, tier, reasons, options.usdCrcRate).catch((error: unknown) => {
       if (error instanceof Error && error.name === 'StoreRequestLimitError') throw error;
       return undefined;
     });
     if (product && product.quote.availability !== 'out_of_stock') return { quote: { ...product.quote, tier }, mode: 'url' };
+    if (reasons.size) throw new UnselectedQuote([...reasons].join(' '));
     throw new Error('La página indicada no proporcionó una oferta disponible que coincida con el artículo y sus medidas.');
   }
 
   const offline = offlineReason();
-  const counts: SearchCounts = { queries: 0, errors: 0, pages: 0, unreadable: 0 };
+  const counts: SearchCounts = { queries: 0, errors: 0, pages: 0, unreadable: 0, reasons };
   const known = [...current, ...(item.lastSearch?.[tier]?.offers ?? [])]
     .filter((q) => q.basis === 'published').map((q) => q.productUrl);
-  const customSpecs = item.specificationsByTier?.[tier]?.length || item.specifications?.length;
+  known.push(...(item.previousProductUrlsByTier?.[tier] ?? []));
   const stores = options.stores ?? [];
-  const products: PricedProduct[] = [];
-  const newMatches = new Set<string>();
+  const products: MatchedProduct[] = [];
   let checked = 0;
   async function discover(website?: URL) {
     if (offline) return [];
     counts.queries++;
     try {
-      const links = await findProductPages(item, options.region, website, tier);
-      for (const link of links) {
-        const url = publicUrl(link);
-        if (url && (!website || matchesStoreWebsite(url, website))) newMatches.add(url.href);
-      }
-      return links;
+      return await findProductPages(item, options.region, website, tier);
     }
     catch { counts.errors++; return []; }
   }
@@ -159,7 +167,7 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
   async function worker() {
     for (const store of jobs) {
       const website = publicUrl(store.websiteUrl);
-      let found: PricedProduct[] = [];
+      let found: MatchedProduct[] = [];
       if (website) {
         const saved = known.filter((raw) => { const url = publicUrl(raw); return url && matchesStoreWebsite(url, website); });
         saved.forEach((raw) => covered.add(raw));
@@ -170,9 +178,8 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
           try {
             const published = await findSimanOffers(item, website);
             for (const offer of published) {
-              if (!matchesPurchase(item, offer.title, offer.description, tier)) continue;
-              const quote = offerToQuote(offer, options.usdCrcRate);
-              if (quote) found.push({ quote, modelIds: offer.modelIds ?? [] });
+              const product = await verifiedOffer(offer, item, tier, reasons, options.usdCrcRate);
+              if (product) found.push(product);
             }
           } catch { counts.errors++; }
         }
@@ -188,8 +195,8 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
   if (!stores.length) remaining.push(...await discover());
   products.push(...await verifyCandidates(remaining, item, counts, tier, options.usdCrcRate));
   const eligible = products.filter((p) => productProvenance(p.quote.title, p.quote.brand) !== 'replica');
-  const matches = customSpecs ? eligible.filter(({ quote }) => newMatches.has(quote.productUrl)) : [];
-  const result = await rankReviewedProducts(matches.length ? matches : eligible,
+  const bestFit = Math.max(0, ...eligible.map((product) => product.preferences));
+  const result = await rankReviewedProducts(eligible.filter((product) => product.preferences === bestFit),
     () => report('verifying', 'Comparando precio y reseñas del modelo exacto.'), !offline);
   const alternatives = result.alternatives.map((entry) => ({ ...entry, tier }));
   if (result.recommendation) return { quote: { ...result.recommendation, tier }, alternatives, mode: 'agent' };
@@ -200,7 +207,7 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
     const chosen = (inStock.length ? inStock : alternatives)[0]!;
     return { quote: chosen, alternatives: alternatives.filter((entry) => entry !== chosen), mode: 'agent' };
   }
-  const summary = [];
+  const summary = [...reasons].slice(0, 3);
   if (eligible.length !== products.length) summary.push('Se excluyeron las fichas anunciadas como réplicas.');
   if (offline) summary.push(offline);
   if (counts.queries) summary.push('Consultas realizadas: ' + counts.queries + '.');
@@ -224,7 +231,13 @@ export function attachQuoteToProject(project: FurnishingProject, itemId: string,
 export function replaceTierQuotes(item: CatalogItem, tier: BudgetTier, quotes: LineItemQuote[]): CatalogItem {
   const lastSearch = { ...item.lastSearch };
   delete lastSearch[tier];
-  return { ...item, lastSearch, quotes: [...item.quotes.filter((quote) => quoteTier(quote) !== tier), ...quotes] };
+  const previousProductUrlsByTier = { ...item.previousProductUrlsByTier };
+  if (quotes.length) delete previousProductUrlsByTier[tier];
+  else {
+    const previous = quotesForTier(item, tier).filter((quote) => quote.basis === 'published').map((quote) => quote.productUrl);
+    if (previous.length) previousProductUrlsByTier[tier] = [...new Set(previous)];
+  }
+  return { ...item, lastSearch, previousProductUrlsByTier, quotes: [...item.quotes.filter((quote) => quoteTier(quote) !== tier), ...quotes] };
 }
 
 export async function quoteProjectItems(project: FurnishingProject, onActivity?: (activity: QuoteActivity) => void, stores?: QuoteStore[],
