@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Eye, EyeOff } from 'lucide-react';
 import type { FurnishingProject } from '@shared/types';
+import HouseholdGuidePage from './HouseholdGuidePage';
 import Dashboard from './Dashboard';
 import { Link, navigate, projectsPath, readRoute, usePathname, type ProjectView } from './navigation';
 import ProjectsPage from './ProjectsPage';
@@ -64,6 +65,7 @@ export default function App() {
   }
 
   const account = { session, onLogout: logout, loggingOut, logoutError };
+  if (route.kind === 'guide') return <HouseholdGuidePage {...account} />;
   if (route.kind === 'projects') return <ProjectsPage {...account} onSessionExpired={onSessionExpired} />;
   if (route.kind === 'project') return <ProjectPage key={route.id} {...account} projectId={route.id} view={route.view} roomId={route.roomId} onSessionExpired={onSessionExpired} />;
   return <Workspace {...account}><MissingProject /></Workspace>;

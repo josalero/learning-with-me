@@ -2,7 +2,7 @@ import { brandGuide } from '@shared/brands';
 
 export function BrandGuide() {
   return <details className="brand-guide">
-    <summary>Guía de marcas y gamas</summary>
+    <summary>Referencias de marcas y líneas</summary>
     <p>Referencias internacionales para comparar líneas de producto. Las fichas locales determinan el precio y la disponibilidad. Una línea reconocida se identifica por su nombre en la ficha de la tienda.</p>
     <ul>{brandGuide.map((entry) => <li key={entry.brand}>
       <strong>{entry.brand} · {entry.line}</strong><small>{entry.category}</small><p>{entry.trait}</p>

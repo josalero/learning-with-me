@@ -720,3 +720,6 @@ input::placeholder { color: var(--muted); opacity: 1; }
   .planner-heading, .reference-stage-media { animation: reveal-detail .18s ease-out; }
   @keyframes reveal-detail { from { opacity: .55; translate: 0 .2rem; } to { opacity: 1; translate: 0; } }
 }
+
+.guide-panel { display: grid; gap: .85rem; padding: 1rem; max-width: 50rem; }
+.guide-panel select { max-width: 100%; padding: .6rem; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }

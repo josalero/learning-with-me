@@ -31,6 +31,7 @@ export type SessionUser = {
   email: string;
   workspaceId: string;
   isDemo: boolean;
+  isAdmin: boolean;
 };
 
 export async function createSession(userId: string): Promise<string> {
@@ -50,6 +51,7 @@ export async function resolveSession(sessionId: string | undefined): Promise<Ses
       email: users.email,
       workspaceId: users.workspaceId,
       isDemo: users.isDemo,
+      isAdmin: users.isAdmin,
       expiresAt: sessions.expiresAt,
     })
     .from(sessions)
@@ -59,7 +61,7 @@ export async function resolveSession(sessionId: string | undefined): Promise<Ses
   const row = rows[0];
   if (!row) return null;
   if (row.expiresAt.getTime() < Date.now()) return null;
-  return { id: row.id, email: row.email, workspaceId: row.workspaceId, isDemo: row.isDemo };
+  return { id: row.id, email: row.email, workspaceId: row.workspaceId, isDemo: row.isDemo, isAdmin: row.isAdmin };
 }
 
 export function setSessionCookie(reply: FastifyReply, sessionId: string): void {

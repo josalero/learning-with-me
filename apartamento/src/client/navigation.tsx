@@ -15,6 +15,7 @@ export function inventoryPath(projectId: string, roomId?: string) {
 
 export function readRoute(path: string) {
   const parts = path.replace(/\/$/, '').split('/');
+  if (path === '/guia-de-gamas') return { kind: 'guide' } as const;
   if (path === '/' || path === projectsPath || path === `${projectsPath}/`) return { kind: 'projects' } as const;
   const [, prefix, id, rawView = 'resumen', rawRoom] = parts;
   const view = projectViews.find((candidate) => candidate === rawView);

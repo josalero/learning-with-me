@@ -162,7 +162,9 @@ function addDetailRows(sheet: ExcelJS.Worksheet, groups: AreaGroup[], tier: Budg
         const state = !quote ? 'Pendiente' : isBudgetQuote ? 'Cotizado' : 'Alternativa';
         const basis = quote ? quoteBasisLabel(quote) ?? 'Sin clasificación' : null;
         const dimensions = formatDimensions(quote?.dimensions);
-        const notes = [item.articleType && `Tipo: ${item.articleType}`, ...specs, item.notes && !specs.includes(item.notes) ? item.notes : undefined,
+        const findings = quote?.classification?.findings.map((entry) =>
+          [`Guía ${quote.classification?.version} · ${entry.family}`, entry.rule, ...entry.evidence, entry.pending].filter(Boolean).join(' · ')) ?? [];
+        const notes = [...findings, item.color && `Color: ${item.color}`, item.articleType && `Tipo: ${item.articleType}`, ...specs, item.notes && !specs.includes(item.notes) ? item.notes : undefined,
           isFlexibleEnclosure(item) ? enclosureAdvice(tier) : undefined,
           quote?.description && `Ficha de tienda · ${quote.description}`, dimensions && `Medidas publicadas · ${dimensions}`,
           !quote ? item.unquotedReason ?? 'Por buscar' : undefined].filter(Boolean).join('\n');
@@ -233,7 +235,7 @@ function addSummary(sheet: ExcelJS.Worksheet, project: FurnishingProject, groups
   cell(sheet, ['G11', 'H11'], exchangeRate, { background: colors.purpleSoft, numFmt: '#,##0.00', font: { color: { argb: colors.blue } }, alignment: { horizontal: 'right', indent: 1 } });
   sheet.getRow(11).height = 24;
   const profile = budgetProfiles[tier];
-  const criteria = `${profile.description}\nCalidad · ${profile.quality}\nMarcas y líneas · ${profile.brands}`;
+  const criteria = project.guideDefinitions ? [project.guideDefinitions[tier], project.guideDefinitions.fixed, 'Guía ' + project.guideVersion].join('\n') : `${profile.description}\nCalidad · ${profile.quality}\nMarcas y líneas · ${profile.brands}`;
   cell(sheet, ['A12', 'H12'], criteria, {
     font: { italic: true, color: { argb: colors.muted } }, alignment: { wrapText: true },
   });
@@ -296,7 +298,7 @@ function addComparison(sheet: ExcelJS.Worksheet, project: FurnishingProject, sum
     const { totalCrc, quotedCount, itemCount } = projectStats(project.items, tier);
     const ref = `'${summary.name}'!`;
     const { label, description, quality, brands } = budgetProfiles[tier];
-    const criteria = [description, quality, brands].join('\n');
+    const criteria = (project.guideDefinitions ? [project.guideDefinitions[tier], project.guideDefinitions.fixed] : [description, quality, brands]).join('\n');
     const row = sheet.addRow([
       label,
       { formula: ref + 'A8', result: totalCrc },

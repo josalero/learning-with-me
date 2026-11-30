@@ -6,7 +6,7 @@ import type { LineItemQuote } from '../src/shared/types.js';
 
 it('distinguishes a named product line from a brand, a declared replica, and a material finish', () => {
   const quote = { title:'Sartén All-Clad D3', brand:'All-Clad' } as LineItemQuote;
-  expect(productClass(quote)).toBe('Alta gama documentada');
+  expect(productClass(quote)).toBe('Línea por identificar');
   expect(productClass({ ...quote, title:'Sartén All-Clad' })).toBe('Línea por identificar');
   expect(productClass({ ...quote, title:'Réplica de sartén All-Clad D3' })).toBe('Réplica declarada');
   expect(productProvenance('Mesa de comedor imitación de madera')).toBe('unverified');

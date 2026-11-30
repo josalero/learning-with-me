@@ -9,6 +9,8 @@ import { findSimanOffers, simanTerm } from '../scrapers/siman.js';
 import { budgetQuoteJobs, DEFAULT_BUDGET_TIER, primaryBudgetTier, quoteTier, quotesForTier } from '../../shared/budgetProfiles.js';
 import { QUOTE_CONCURRENCY, type BudgetQuote, type BudgetTier, type CatalogItem, type FurnishingProject, type LineItemQuote, type QuoteActivity, type QuoteSearch, type StoreRef } from '../../shared/types.js';
 import { offlineReason } from '../agents/modelRouter.js';
+import { classifyOffer, guideRulesFor } from '../agents/guideClassification.js';
+import { originalGuide, type HouseholdGuide, type householdRules } from '../../shared/householdGuide.js';
 import { findProductPages, verifyArticleDetails } from '../agents/pricingAgent.js';
 import { fetchJsonLdOffers } from '../scrapers/fetchPage.js';
 import type { ParsedOffer } from '../scrapers/jsonld-offer.js';
@@ -21,6 +23,7 @@ export type QuoteItemResult = { quote: LineItemQuote; mode: QuoteMode; alternati
 type QuoteStore = Pick<StoreRef, 'name' | 'websiteUrl'>;
 
 type QuoteOptions = {
+  guide?: HouseholdGuide;
   productUrl?: string;
   tier?: BudgetTier;
   region?: FurnishingProject['region'];
@@ -68,7 +71,7 @@ function offerToQuote(offer: ParsedOffer, usdCrcRate = 0): LineItemQuote | null 
 
 type MatchedProduct = PricedProduct & { preferences: number };
 
-async function verifiedOffer(offer: ParsedOffer, item: CatalogItem, tier: BudgetTier, reasons: Set<string>, usdCrcRate?: number): Promise<MatchedProduct | undefined> {
+async function verifiedOffer(offer: ParsedOffer, item: CatalogItem, tier: BudgetTier, reasons: Set<string>, rules: typeof householdRules, guide: HouseholdGuide, usdCrcRate?: number): Promise<MatchedProduct | undefined> {
   for (const axis of ['w', 'h', 'd'] as const) {
     const maximum = item.dimsM?.[axis];
     const measurement = offer.dimensions?.[axis];
@@ -83,16 +86,22 @@ async function verifiedOffer(offer: ParsedOffer, item: CatalogItem, tier: Budget
     reasons.add(check.reason);
     return;
   }
+  const decision = await classifyOffer(offer, rules, tier, guide);
+  if ('reason' in decision) {
+    reasons.add(decision.reason);
+    return;
+  }
+  quote.classification = decision.classification;
   return { quote, modelIds: offer.modelIds ?? [], preferences: check.preferences };
 }
 
-async function quoteFromPage(url: string, item: CatalogItem, tier: BudgetTier, reasons: Set<string>, usdCrcRate?: number, website?: URL) {
+async function quoteFromPage(url: string, item: CatalogItem, tier: BudgetTier, reasons: Set<string>, rules: typeof householdRules, guide: HouseholdGuide, usdCrcRate?: number, website?: URL) {
   const address = assertPublicHttpUrl(url);
   const offers = address.origin === 'https://cr.siman.com' && (!website || matchesStoreWebsite(address, website))
     ? await findSimanOffers(item, new URL(address.origin), address)
     : await fetchJsonLdOffers(address.href, website);
   for (const offer of offers) {
-    const product = await verifiedOffer(offer, item, tier, reasons, usdCrcRate);
+    const product = await verifiedOffer(offer, item, tier, reasons, rules, guide, usdCrcRate);
     if (product) return product;
   }
 }
@@ -106,7 +115,7 @@ function publicUrl(raw: string) {
   }
 }
 
-type SearchCounts = { queries: number; errors: number; pages: number; unreadable: number; reasons: Set<string> };
+type SearchCounts = { queries: number; errors: number; pages: number; unreadable: number; reasons: Set<string>; rules: typeof householdRules; guide: HouseholdGuide };
 
 async function verifyCandidates(candidates: string[], item: CatalogItem, counts: SearchCounts, tier: BudgetTier, usdCrcRate?: number, website?: URL) {
   const results = await Promise.all([...new Set(candidates)].map(async (candidate) => {
@@ -114,7 +123,7 @@ async function verifyCandidates(candidates: string[], item: CatalogItem, counts:
     if (!url || !productPageUrl(url.href) || url.protocol !== 'https:' || (website && !matchesStoreWebsite(url, website))) return;
     counts.pages++;
     try {
-      const product = await quoteFromPage(url.href, item, tier, counts.reasons, usdCrcRate, website);
+      const product = await quoteFromPage(url.href, item, tier, counts.reasons, counts.rules, counts.guide, usdCrcRate, website);
       if (product && product.quote.availability !== 'out_of_stock') return product;
     } catch { counts.unreadable++; }
   }));
@@ -134,9 +143,14 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
   const current = quotesForTier(item, tier);
   const report = (stage: QuoteActivity['stage'], detail: string) => options.onActivity?.(quoteActivity(item, stage, detail, tier));
   const reasons = new Set<string>();
+  const guide = options.guide ?? originalGuide;
+  let rules: typeof householdRules;
+  try { rules = await guideRulesFor(item, guide); }
+  catch { throw new UnselectedQuote('Sin clasificar. No se pudo identificar la familia del artículo con la guía.'); }
+  if (!rules.length) throw new UnselectedQuote('Sin clasificar. Sin referencia disponible: falta identificar una familia con regla aplicable en la guía ' + guide.version + '.' + (offlineReason() ? ' ' + offlineReason() : ''));
   if (options.productUrl) {
     report('verifying', 'Leyendo el precio publicado en el enlace de la tienda.');
-    const product = await quoteFromPage(options.productUrl, item, tier, reasons, options.usdCrcRate).catch((error: unknown) => {
+    const product = await quoteFromPage(options.productUrl, item, tier, reasons, rules, guide, options.usdCrcRate).catch((error: unknown) => {
       if (error instanceof Error && error.name === 'StoreRequestLimitError') throw error;
       return undefined;
     });
@@ -146,9 +160,10 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
   }
 
   const offline = offlineReason();
-  const counts: SearchCounts = { queries: 0, errors: 0, pages: 0, unreadable: 0, reasons };
+  const counts: SearchCounts = { queries: 0, errors: 0, pages: 0, unreadable: 0, reasons, rules, guide };
   const known = [...current, ...(item.lastSearch?.[tier]?.offers ?? [])]
     .filter((q) => q.basis === 'published').map((q) => q.productUrl);
+  known.push(...(item.unclassifiedQuotes ?? []).map((quote) => quote.productUrl));
   known.push(...(item.previousProductUrlsByTier?.[tier] ?? []));
   const stores = options.stores ?? [];
   const products: MatchedProduct[] = [];
@@ -157,7 +172,7 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
     if (offline) return [];
     counts.queries++;
     try {
-      return await findProductPages(item, options.region, website, tier);
+      return await findProductPages(item, options.region, website, tier, rules, guide.general);
     }
     catch { counts.errors++; return []; }
   }
@@ -178,7 +193,7 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
           try {
             const published = await findSimanOffers(item, website);
             for (const offer of published) {
-              const product = await verifiedOffer(offer, item, tier, reasons, options.usdCrcRate);
+              const product = await verifiedOffer(offer, item, tier, reasons, rules, guide, options.usdCrcRate);
               if (product) found.push(product);
             }
           } catch { counts.errors++; }
@@ -207,7 +222,7 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
     const chosen = (inStock.length ? inStock : alternatives)[0]!;
     return { quote: chosen, alternatives: alternatives.filter((entry) => entry !== chosen), mode: 'agent' };
   }
-  const summary = [...reasons].slice(0, 3);
+  const summary = ['Sin referencia disponible.', ...[...reasons].slice(0, 3)];
   if (eligible.length !== products.length) summary.push('Se excluyeron las fichas anunciadas como réplicas.');
   if (offline) summary.push(offline);
   if (counts.queries) summary.push('Consultas realizadas: ' + counts.queries + '.');
@@ -241,7 +256,7 @@ export function replaceTierQuotes(item: CatalogItem, tier: BudgetTier, quotes: L
 }
 
 export async function quoteProjectItems(project: FurnishingProject, onActivity?: (activity: QuoteActivity) => void, stores?: QuoteStore[],
-  scope: 'pending' | 'all' = 'pending', tier: BudgetTier = primaryBudgetTier(project)): Promise<{
+  scope: 'pending' | 'all' = 'pending', tier: BudgetTier = primaryBudgetTier(project), guide = originalGuide): Promise<{
   project: FurnishingProject;
   quoted: string[];
   saved: BudgetQuote[];
@@ -255,7 +270,7 @@ export async function quoteProjectItems(project: FurnishingProject, onActivity?:
   async function worker() {
     for (const [index, { item, tier }] of jobs) {
       try {
-        const { quote, alternatives = [] } = await quoteItemOnDemand(item, { region: project.region, usdCrcRate: project.usdCrcRate, onActivity, stores, tier });
+        const { quote, alternatives = [] } = await quoteItemOnDemand(item, { region: project.region, usdCrcRate: project.usdCrcRate, onActivity, stores, tier, guide });
         results[index] = { itemId: item.id, tier, quotes: [quote, ...alternatives] };
         onActivity?.(quoteActivity(item, 'saving', 'Precio verificado en ' + quote.storeName + '.', tier));
       } catch (error) {

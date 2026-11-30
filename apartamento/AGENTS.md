@@ -47,6 +47,12 @@ Flujo: `START → orchestrator → visual_space → [Gate1] → market_scrape �
 
 Los gates usan `interrupt()` de LangGraph. Hasta aprobar, el grafo pausa; el estado del hilo vive en memoria del servidor (`threadMemory` en `api.ts`), no en Postgres checkpoints aún (tablas `langgraph_*` ya migradas para uso futuro).
 
+## Guía de gamas
+
+La migración 0010 carga la edición inicial en `household_guide_base_rules`. Los análisis leen las reglas de PostgreSQL. La pantalla **Guía de gamas** permite consultar las definiciones generales y los criterios por familia. Solo las cuentas con `users.is_admin` o `users.is_demo` pueden publicar cambios para su espacio de trabajo. Las altas de usuarios no conceden administración por defecto.
+
+La cotización comprueba los requisitos del artículo y el color de la variante, y clasifica la evidencia de tienda con las reglas vigentes. Las versiones se conservan en `household_guide_edits`. Un cambio general requiere revisar todas las cotizaciones. Un cambio de familia afecta solo a esa familia. Los precios sin clasificación vigente se conservan como referencias históricas fuera del total.
+
 ## Model routing (OpenRouter)
 
 `modelRouter.ts` define **ECONOMY / BALANCED / FRONTIER** vía:

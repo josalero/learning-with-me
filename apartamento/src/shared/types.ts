@@ -43,6 +43,12 @@ export type LineItemQuote = {
   tier?: BudgetTier;
   review?: ProductReview;
   capturedAt: string;
+  classification?: {
+    version: string;
+    generalRevision: number;
+    tier: BudgetTier;
+    findings: { family: string; revision: number; rule: string; evidence: string[]; pending: string }[];
+  };
 };
 
 export type QuoteSearch = {
@@ -61,6 +67,8 @@ export type CatalogItem = {
   purchaseUnit?: 'unit' | 'set';
   notes?: string;
   articleType?: string;
+  color?: string;
+  unclassifiedQuotes?: LineItemQuote[];
   descriptionsByTier?: Partial<Record<BudgetTier, string>>;
   specifications?: string[];
   specificationsByTier?: Partial<Record<BudgetTier, string[]>>;
@@ -81,6 +89,8 @@ export type ProjectZone = {
 };
 
 export type FurnishingProject = {
+  guideVersion?: string;
+  guideDefinitions?: import('./householdGuide.js').HouseholdRule;
   id: string;
   workspaceId: string;
   name: string;

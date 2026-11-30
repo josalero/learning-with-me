@@ -5,6 +5,7 @@ import type { BudgetTier, CatalogItem } from './types.js';
 export const MAX_SPECIFICATIONS = 12;
 export const MAX_SPECIFICATION_LENGTH = 180;
 
+export const MAX_COLOR = 100;
 export const MAX_ARTICLE_TYPE = 120;
 // Existing descriptions can contain twelve full specification lines and their separators.
 export const MAX_DESCRIPTION = MAX_SPECIFICATIONS * (MAX_SPECIFICATION_LENGTH + 1) - 1;
@@ -14,7 +15,7 @@ export function tierDescription(item: CatalogItem, tier: BudgetTier) {
 }
 
 export function sameArticleCriteria(a: CatalogItem, b: CatalogItem, tier: BudgetTier) {
-  return a.name === b.name && (a.articleType ?? '') === (b.articleType ?? '') && tierDescription(a, tier) === tierDescription(b, tier);
+  return a.name === b.name && (a.color ?? '') === (b.color ?? '') && (a.articleType ?? '') === (b.articleType ?? '') && tierDescription(a, tier) === tierDescription(b, tier);
 }
 
 const catalogSpecifications: Record<string, string[]> = {
@@ -50,17 +51,11 @@ const catalogSpecifications: Record<string, string[]> = {
   'i-bath-soapdish': ['Formato: jabonera por unidad.', 'Uso: apta para humedad y con drenaje.', 'Montaje: comprobar si requiere perforación o adhesivo.'],
 };
 
-const enclosureSpecifications: Record<BudgetTier, string[]> = {
-  economy: ['Formato: cortina de ducha lavable.', 'Medidas: confirmar ancho y caída.', 'Accesorios: confirmar si incluye barra y anillas.'],
-  balanced: ['Formato: puerta o mampara de vidrio templado.', 'Medidas: comprobar el vano y el espacio de apertura.', 'Montaje: confirmar herrajes e instalación.'],
-  premium: ['Formato: puerta o mampara de vidrio templado.', 'Mejora a documentar: mayor espesor, acabado antical, cierre suave o herrajes de acero inoxidable.', 'Medidas e instalación: confirmar por baño.'],
-};
-
 export function itemSpecifications(item: CatalogItem, tier: BudgetTier): string[] {
   const description = tierDescription(item, tier);
   if (description) return description.split(/\r?\n/).filter(Boolean);
   if (item.articleType) return [];
-  if (isFlexibleEnclosure(item)) return enclosureSpecifications[tier];
+  if (isFlexibleEnclosure(item)) return ['Formato: indicar cortina o mampara.', 'Medidas: confirmar ancho y altura del vano y tipo de fijación.'];
   const specs = catalogSpecifications[item.id];
   if (specs) {
     const limit = formatDimensions(item.dimsM);

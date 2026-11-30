@@ -33,14 +33,6 @@ export function productClass(quote?: LineItemQuote) {
   const identity = productProvenance(quote.title, quote.brand);
   if (identity === 'replica') return 'Réplica declarada';
   if (identity === 'generic') return 'Genérico declarado';
-  const brand = normalizeSearch(brandLabel(quote));
-  if (brand === 'glassmar') {
-    const glass = normalizeSearch(quote.title);
-    if (/\blusso\b/.test(glass) && /\b8\s*mm\b/.test(glass)) return 'Alta gama documentada';
-    if (/\batlantis\b/.test(glass) && /\b6\s*mm\b/.test(glass)) return 'Gama media documentada';
-  }
-  const title = normalizeSearch(quote.title);
-  const entry = brandGuide.find((model) => normalizeSearch(model.brand) === brand && (' ' + title.replace(/[^a-z0-9]+/g, ' ') + ' ').includes(' ' + normalizeSearch(model.line).replace(/[^a-z0-9]+/g, ' ') + ' '));
-  if (!entry) return 'Línea por identificar';
-  return ['D3', 'Signature Tri-Ply Clad', 'OLED evo'].includes(entry.line) ? 'Alta gama documentada' : 'Línea especializada documentada';
+  if (quote.classification) return ({ economy: 'Gama baja documentada', balanced: 'Gama media documentada', premium: 'Alta gama documentada' })[quote.classification.tier];
+  return 'Línea por identificar';
 }

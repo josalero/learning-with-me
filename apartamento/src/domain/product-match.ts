@@ -35,7 +35,7 @@ export function matchesPurchase(item: CatalogItem, title: string, description = 
       if (!equipment.test(name) || /^(?:kit|base|pedestal|repuesto|accesorio|soporte)\b/.test(name)
         || /\b(?:para (?:el |un )?(?:centro|torre) de lavado|a gas)\b/.test(name) || /\bsecadora (?:de|a) gas\b/.test(evidence)) return false;
       if (!/\b(electric[oa]s?|220\s*v(?:oltios)?|240\s*v(?:oltios)?)\b/.test(evidence)) return false;
-      return tier !== 'premium' || /\b(inverter|bomba de calor|secado por condensacion|vapor|antivibracion)\b/.test(evidence);
+      return true;
     }
     case 'i-refri': return /^(refrigerador|nevera|frigorifico)/.test(name);
     case 'i-micro': return /^(?:horno (?:de )?)?microondas/.test(name);

@@ -133,7 +133,7 @@ export default function Inventory({ project, roomId, tier, onTierChange, active,
     if (filters.status === 'pending' && quotes.length) return false;
     if (filters.status === 'quoted' && !quotes.length) return false;
     return !query || normalizeSearch([
-      purchaseName(item, tier), item.articleType, brandLabel(quotes[0]), ...itemSpecifications(item, tier),
+      purchaseName(item, tier), item.articleType, item.color, brandLabel(quotes[0]), ...itemSpecifications(item, tier),
       ...quotes.flatMap(({ storeName, title }) => [storeName, title]),
     ].join(' ')).includes(query);
   });
@@ -198,8 +198,8 @@ export default function Inventory({ project, roomId, tier, onTierChange, active,
             </div>
           </fieldset>
           <div className="scenario-description">
-            <p>{budgetProfiles[tier].description}</p>
-            <BudgetCriteria tier={tier} items={project.items} />
+            <p>Guía de gamas · {project.guideVersion}</p>
+            <BudgetCriteria definitions={project.guideDefinitions} tier={tier} items={project.items} />
             {pendingCount > 0 && <button type="button" className="button scenario-quote" disabled={saving} onClick={() => onBulkQuote('pending')}>
               {bulkScope === 'pending' ? <><Spinner /> Cotizando…</> : <><Sparkles size={16} aria-hidden="true" /> Cotizar {budgetProfiles[tier].label.toLowerCase()}</>}
             </button>}
@@ -362,6 +362,7 @@ function InventoryItem({ item, tier, draft, disabled, saving, onChange, onSave, 
         <div>
           <h3>{name}</h3>
           {item.articleType && <p>Tipo · {item.articleType}</p>}
+          {item.color && <p>Color · {item.color}</p>}
           {specs[0] && <p className="item-spec-preview">{specs[0]}</p>}
           {quote ? <><p>{quote.title}</p><QuoteStoreLink quote={quote} itemName={name} showAddress={false} /></>
             : <p>{item.unquotedReason || 'Sin oferta guardada'}</p>}
@@ -416,6 +417,9 @@ function InventoryItem({ item, tier, draft, disabled, saving, onChange, onSave, 
         {item.notes && !specs.includes(item.notes) && <p>{item.notes}</p>}
         {isFlexibleEnclosure(item) && <p>{enclosureAdvice(tier)}</p>}
       </section>
+      {!!item.unclassifiedQuotes?.length && <details><summary>Referencias anteriores pendientes de clasificar</summary>
+        {item.unclassifiedQuotes.map((old) => <p key={old.id}>{old.title} · {money.format(old.priceCrc)} · {old.storeName}</p>)}
+      </details>}
       <ItemBudgetComparison item={item} tier={tier} />
       {quote && <>
         {address && <details className="product-address"><summary>Ver URL de la ficha</summary><span>{address}</span></details>}
@@ -459,6 +463,11 @@ function ItemBudgetComparison({ item, tier }: { item: CatalogItem; tier: BudgetT
             {line !== 'Línea por identificar' && <small>{line}</small>}
             {dimensions && <small>Medidas publicadas · {dimensions}</small>}
             {quote.description && <p>{quote.description}</p>}
+            {quote.classification?.findings.map((finding) => <div key={finding.family}>
+              <strong>{finding.family} · Guía {quote.classification?.version}</strong>
+              <p>{finding.rule}</p><small>Ficha de tienda · {finding.evidence.join(' · ')}</small>
+              {finding.pending && <p>Por confirmar · {finding.pending}</p>}
+            </div>)}
             <strong>{money.format(quote.priceCrc)} por {isPurchaseSet(item) ? 'juego' : 'unidad'}</strong>
             <QuoteStoreLink quote={quote} itemName={purchaseName(item, option)} showAddress={false} />
           </> : <p>Por cotizar</p>}
@@ -484,6 +493,7 @@ function EditArticleDialog({ item, onDismiss, onSave }: {
     try {
       const changes: Partial<ArticleDetails> = {};
       if (details.name !== item.name) changes.name = details.name;
+      if (details.color !== (item.color ?? '')) changes.color = details.color;
       if (details.articleType !== (item.articleType ?? '')) changes.articleType = details.articleType;
       if (Object.keys(details.descriptionsByTier ?? {}).length) changes.descriptionsByTier = details.descriptionsByTier;
       if (Object.keys(changes).length) await onSave(changes);
@@ -498,7 +508,7 @@ function EditArticleDialog({ item, onDismiss, onSave }: {
   return <Modal title="Editar ficha del artículo" onDismiss={onDismiss} busy={busy}>
     <form className="manual-form" onSubmit={save}>
       <ArticleFields prefix="edit" item={item} busy={busy} autoFocus />
-      <small>Al cambiar el artículo o el tipo, las tres gamas quedan por cotizar. Al cambiar una descripción, solo esa gama queda por cotizar.</small>
+      <small>Al cambiar el artículo, el tipo o el color, las tres gamas quedan por cotizar. Al cambiar una descripción, solo esa gama queda por cotizar.</small>
       {error && <Notice>{error}</Notice>}
       <div className="button-row modal-actions">
         <button type="button" className="button button-secondary" onClick={onDismiss} disabled={busy}>Cancelar</button>
@@ -615,7 +625,7 @@ export function QuoteDialog({ projectId, item, tier, onSearch, onDismiss, onSucc
   return (
     <Modal title={hasQuote ? 'Cambiar ficha del producto' : 'Cotizar artículo'} onDismiss={onDismiss} busy={busy}>
       <p className="quote-item-title">{purchaseName(item, tier)} · Precio por {isPurchaseSet(item) ? 'juego' : 'unidad'}</p>
-      <p className="quote-tier-label">{budgetProfiles[tier].label}{item.articleType && ` · Tipo: ${item.articleType}`}</p>
+      <p className="quote-tier-label">{budgetProfiles[tier].label}{item.articleType && ` · Tipo: ${item.articleType}`}{item.color && ` · Color: ${item.color}`}</p>
       {tierDescription(item, tier) && <p className="quote-tier-label">{tierDescription(item, tier)}</p>}
       {activity?.search ? <SearchFindings search={activity.search} busy={busy} onUse={submit} /> : activity && <div className="quote-single-progress" role="status"><QuoteJob activity={activity} single /></div>}
       {error && error !== activity?.search?.detail && <Notice>{error}</Notice>}

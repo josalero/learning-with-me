@@ -1,8 +1,8 @@
 import { budgetProfiles } from '@shared/budgetProfiles';
-import { MAX_ARTICLE_TYPE, MAX_DESCRIPTION, tierDescription } from '@shared/itemSpecifications';
+import { MAX_ARTICLE_TYPE, MAX_COLOR, MAX_DESCRIPTION, tierDescription } from '@shared/itemSpecifications';
 import { BUDGET_TIERS, type BudgetTier, type CatalogItem } from '@shared/types';
 
-export type ArticleDetails = Pick<CatalogItem, 'name' | 'articleType' | 'descriptionsByTier'>;
+export type ArticleDetails = Pick<CatalogItem, 'name' | 'articleType' | 'color' | 'descriptionsByTier'>;
 
 export function readArticleFields(data: FormData, prefix: string, original?: CatalogItem): ArticleDetails {
   const value = (key: string) => String(data.get(`${prefix}-${key}`) ?? '').trim();
@@ -11,7 +11,7 @@ export function readArticleFields(data: FormData, prefix: string, original?: Cat
     const description = value(tier);
     if (description !== (original ? tierDescription(original, tier) : '')) descriptionsByTier[tier] = description;
   }
-  return { name: value('name'), articleType: value('type'), descriptionsByTier };
+  return { name: value('name'), articleType: value('type'), color: value('color'), descriptionsByTier };
 }
 
 const examples = {
@@ -36,6 +36,15 @@ export function ArticleFields({ prefix, item, busy, autoFocus = false }: {
       <input name={prefix + '-type'} id={prefix + '-type'} aria-describedby={prefix + '-type-help'} placeholder="Ej. Queen"
         defaultValue={item?.articleType} maxLength={MAX_ARTICLE_TYPE} required={!item} readOnly={busy} />
     </div>
+    <div className="specification-field">
+      <label htmlFor={prefix + '-color'}>Color <span>(opcional)</span></label>
+      <small id={prefix + '-color-help'}>Aplica a las tres gamas. Dejalo vacío si cualquier color te sirve.</small>
+      <input id={prefix + '-color'} name={prefix + '-color'} aria-describedby={prefix + '-color-help'} maxLength={MAX_COLOR}
+        placeholder="Ej. Beige, blanco mate o nogal natural" defaultValue={item?.color} readOnly={busy} />
+    </div>
+    <small>La guía de Cotiza determina la gama a partir de la ficha técnica de cada modelo.</small>
+    <details open={item && BUDGET_TIERS.some((tier) => !!tierDescription(item, tier)) || undefined}>
+      <summary>Preferencias y requisitos adicionales por presupuesto</summary>
     <fieldset className="article-descriptions" aria-describedby={prefix + '-description-help'}>
       <legend>Descripción por gama <span>(opcional)</span></legend>
       <small id={prefix + '-description-help'}>Usá “debe tener” para un requisito y “prefiero” para algo flexible. Podés indicar material y medidas. Si buscás un modelo exacto, copiá la marca y el código de la tienda.</small>
@@ -45,5 +54,6 @@ export function ArticleFields({ prefix, item, busy, autoFocus = false }: {
           defaultValue={item ? tierDescription(item, tier) : ''} placeholder={'Ej. ' + examples[tier]} readOnly={busy} />
       </div>)}
     </fieldset>
+    </details>
   </div>;
 }

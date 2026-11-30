@@ -10,8 +10,11 @@ import {
   customType,
   index,
   uniqueIndex,
+  primaryKey,
 } from 'drizzle-orm/pg-core';
 import type { ProjectReference, ReferenceAnalysis } from '../../shared/types.js';
+
+import type { HouseholdRule } from '../../shared/householdGuide.js';
 
 export const workspaces = pgTable('workspaces', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -28,6 +31,7 @@ export const users = pgTable(
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     email: text('email').notNull(),
     passwordHash: text('password_hash').notNull(),
+    isAdmin: boolean('is_admin').default(false).notNull(),
     isDemo: boolean('is_demo').default(false).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -108,3 +112,23 @@ export const priceCache = pgTable('price_cache', {
   payload: jsonb('payload'),
   fetchedAt: timestamp('fetched_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const householdGuideEdits = pgTable('household_guide_edits', {
+  workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  revision: integer('revision').notNull(),
+  rule: jsonb('rule').$type<HouseholdRule>().notNull(),
+  editorId: uuid('editor_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [primaryKey({ columns: [table.workspaceId, table.revision] })]);
+
+export const householdGuideBaseRules = pgTable('household_guide_base_rules', {
+  edition: text('edition').notNull(),
+  family: text('family').notNull(),
+  position: integer('position').notNull(),
+  isGeneral: boolean('is_general').notNull(),
+  fixed: text('fixed').notNull(),
+  economy: text('economy').notNull(),
+  balanced: text('balanced').notNull(),
+  premium: text('premium').notNull(),
+  page: integer('source_page'),
+}, (table) => [primaryKey({ columns: [table.edition, table.family] })]);

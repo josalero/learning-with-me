@@ -44,13 +44,13 @@ it('has planned specifications for every item and quotes exactly one integrated 
   }
 });
 
-it('budgets a single enclosure per shower and keeps the published curtain and two glass door prices in their own tiers', () => {
+it('preserves the historical enclosure prices and requires an explicit format for new comparisons', () => {
   expect(enclosure.qty).toBe(2);
   const prices = BUDGET_TIERS.map(tier => quotesForTier(enclosure, tier)[0]!);
   expect(new Set(prices.map(q => q.productUrl)).size).toBe(3);
   for (const [index, tier] of BUDGET_TIERS.entries()) {
-    expect(purchaseName(enclosure, tier)).toContain(index ? 'vidrio' : 'Cortina');
-    expect(matchesPurchase(enclosure, prices[index]!.title, '', tier)).toBe(true);
+    expect(purchaseName(enclosure, tier)).toBe(enclosure.name);
+    expect(matchesPurchase(enclosure, prices[index]!.title, '', tier)).toBe(false);
   }
   expect(matchesPurchase(enclosure, prices[0]!.title, '', 'premium')).toBe(false);
   expect(matchesPurchase(enclosure, prices[1]!.title, '', 'premium')).toBe(false);

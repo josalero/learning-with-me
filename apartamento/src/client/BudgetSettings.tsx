@@ -5,7 +5,7 @@ import { projectStats } from '@shared/projectStats';
 import { BUDGET_TIERS, type BudgetTier, type CatalogItem, type FurnishingProject } from '@shared/types';
 import { money } from './ui';
 
-export function BudgetCriteria({ tier, items }: { tier: BudgetTier; items: CatalogItem[] }) {
+export function BudgetCriteria({ tier, items, definitions }: { definitions?: FurnishingProject['guideDefinitions']; tier: BudgetTier; items: CatalogItem[] }) {
   const { quality, brands } = budgetProfiles[tier];
   const quotedBrands = [...new Set(items.flatMap((item) => {
     const [quote] = quotesForTier(item, tier);
@@ -13,8 +13,8 @@ export function BudgetCriteria({ tier, items }: { tier: BudgetTier; items: Catal
     return brand === 'Por identificar' || brand === 'Genérico' ? [] : [brand];
   }))].sort((a, b) => a.localeCompare(b, 'es-CR'));
   return <dl className="budget-criteria">
-    <div><dt>Calidad</dt><dd>{quality}</dd></div>
-    <div><dt>Marcas y líneas</dt><dd>{brands}</dd></div>
+    <div><dt>Calidad</dt><dd>{definitions?.[tier] ?? quality}</dd></div>
+    <div><dt>Criterio común</dt><dd>{definitions?.fixed ?? brands}</dd></div>
     {quotedBrands.length > 0 && <div><dt>Marcas en cotizaciones</dt><dd>
       {quotedBrands.slice(0, 4).join(', ')}{quotedBrands.length > 4 && ` y ${quotedBrands.length - 4} más`}
     </dd></div>}
@@ -41,8 +41,8 @@ export default function BudgetSettings({ project, locked, onChoose }: {
             <p>{quotedCount > 0 && quotedCount < itemCount && 'Total parcial · '}{quotedCount} de {itemCount} artículos cotizados</p>
             {itemCount > 0 && <progress value={quotedCount} max={itemCount} aria-label={`Cobertura de ${label}`} />}
           </div>
-          <p>{description}</p>
-          <BudgetCriteria tier={tier} items={project.items} />
+          {!project.guideDefinitions && <p>{description}</p>}
+          <BudgetCriteria definitions={project.guideDefinitions} tier={tier} items={project.items} />
           <button type="button" className="button button-secondary button-small" disabled={locked} onClick={() => onChoose(tier)}
             aria-label={`Ver y cotizar ${label.toLowerCase()}`}>Ver y cotizar <ArrowRight size={16} aria-hidden="true" /></button>
         </article>;

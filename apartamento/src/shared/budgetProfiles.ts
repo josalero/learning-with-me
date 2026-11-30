@@ -4,19 +4,19 @@ export const DEFAULT_BUDGET_TIER: BudgetTier = 'balanced';
 
 export const budgetProfiles = {
   economy: {
-    label: 'Gama baja', description: 'Prioriza el precio y cubre las funciones esenciales.',
-    quality: 'Materiales sencillos y de fácil reposición.',
-    brands: 'Líneas de entrada o genéricos con ficha, precio y respaldo del vendedor.',
+    label: 'Gama baja', description: 'Configuración esencial.',
+    quality: 'La ficha acredita la construcción y las funciones básicas de la familia.',
+    brands: 'La guía 1.0 clasifica el modelo o variante exacta.',
   },
   balanced: {
-    label: 'Gama media', description: 'Equilibra el precio con la durabilidad para uso frecuente.',
-    quality: 'Materiales, acabados y garantía adecuados para el uso diario.',
-    brands: 'Modelos con soporte local, disponibilidad de repuestos o buenas valoraciones documentadas.',
+    label: 'Gama media', description: 'Mejora de uso frecuente.',
+    quality: 'La ficha acredita la mejora de desempeño, limpieza, durabilidad o control que exige la familia.',
+    brands: 'La guía 1.0 clasifica el modelo o variante exacta.',
   },
   premium: {
-    label: 'Gama alta', description: 'Paga por mejoras comprobables en el producto.',
-    quality: 'Mejor material, rendimiento o garantía, según la ficha del modelo.',
-    brands: 'Líneas superiores de cualquier marca que documenten esa mejora.',
+    label: 'Gama alta', description: 'Prestación diferenciada.',
+    quality: 'La ficha acredita la construcción, el desempeño o el mantenimiento que exige la familia.',
+    brands: 'La guía 1.0 clasifica el modelo o variante exacta.',
   },
 } satisfies Record<BudgetTier, { label: string; description: string; quality: string; brands: string }>;
 

@@ -4,7 +4,7 @@ import type { BudgetTier, FurnishingProject } from '@shared/types';
 import { Link, projectPath, projectsPath, usePathname, type ProjectView } from './navigation';
 import { Brand, Notice, Spinner } from './ui';
 
-export type Session = { email: string; isDemo: boolean };
+export type Session = { email: string; isDemo: boolean; isAdmin: boolean };
 export type Account = { session: Session; onLogout: () => void; loggingOut: boolean; logoutError: boolean };
 
 const sections = [
@@ -47,6 +47,7 @@ export function Workspace({ session, onLogout, loggingOut, logoutError, project,
           <Link className="workspace-projects-link" href={projectsPath} aria-current={projectsActive ? 'page' : undefined}>
             <FolderOpen size={18} aria-hidden="true" /> <span>Proyectos</span>
           </Link>
+          <Link href="/guia-de-gamas" aria-current={pathname === '/guia-de-gamas' ? 'page' : undefined}><ListChecks size={18} aria-hidden="true" /><span>Guía de gamas</span></Link>
           {project && (
             <div className="workspace-project-nav">
               <div className="workspace-section-links">
@@ -77,7 +78,7 @@ export function Workspace({ session, onLogout, loggingOut, logoutError, project,
                   </>
                 )}
               </>
-            ) : <span aria-current="page">Proyectos</span>}
+            ) : <span aria-current="page">{pathname === '/guia-de-gamas' ? 'Guía de gamas' : 'Proyectos'}</span>}
           </nav>
           {project && <a href={`/api/projects/${project.id}/export.xlsx${exportTier ? `?tier=${exportTier}` : ''}`} className="button button-secondary export-button">
             <Download size={16} aria-hidden="true" /> Exportar Excel

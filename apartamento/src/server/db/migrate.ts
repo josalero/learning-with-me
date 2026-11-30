@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyNatarundiLaundryPrices, applyNatarundiOpeningPrices } from '../../domain/natarundi-opening.js';
 import type { FurnishingProject } from '../../shared/types.js';
+import { seedHouseholdGuide } from './seedHouseholdGuide.js';
 import { getPool } from './client.js';
 
 const migrations = fileURLToPath(new URL('./migrations/', import.meta.url));
@@ -20,6 +21,7 @@ async function main(): Promise<void> {
     for (const file of files) {
       if (known.has(file)) continue;
       await client.query(readFileSync(path.join(migrations, file), 'utf8'));
+      if (file === '0010_household_guide.sql') await client.query(seedHouseholdGuide());
       const attachPrices = file === '0006_natarundi_inventory.sql' ? applyNatarundiOpeningPrices
         : file === '0008_natarundi_laundry.sql' ? applyNatarundiLaundryPrices : undefined;
       if (attachPrices) {
