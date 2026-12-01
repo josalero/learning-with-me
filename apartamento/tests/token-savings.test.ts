@@ -187,8 +187,19 @@ it('covers stores without a readable catalog, and catalogs that fail, with a sin
   vi.mocked(fetchProductPage).mockRejectedValue(new Error('HTTP 403'));
   const stores = [{ name: 'Aliss', websiteUrl: 'https://aliss.cr/' }, { name: 'Tienda X', websiteUrl: 'https://www.x.example.cr/' }];
 
-  await expect(quoteItemOnDemand(microwave(), { stores, tier: 'balanced' })).rejects.toThrow('Consultas realizadas: 2. Consultas que fallaron: 1.');
+  await expect(quoteItemOnDemand(microwave(), { stores, tier: 'balanced', discover: true })).rejects.toThrow('Consultas realizadas: 2. Consultas que fallaron: 1.');
   expect(searches).toEqual([['aliss.cr', 'x.example.cr']]);
+});
+
+it('uses the paid web search only when the user asks for a store search', async () => {
+  online();
+  const searches = modelStub();
+  const stores = [{ name: 'Tienda general', websiteUrl: 'https://tienda.example.cr/' }];
+
+  await expect(quoteItemOnDemand(microwave(), { stores, tier: 'balanced' })).rejects.toThrow('Usá «Buscar en tiendas» para buscar en la web con IA.');
+  expect(searches).toEqual([]);
+  await expect(quoteItemOnDemand(microwave(), { stores, tier: 'balanced', discover: true })).rejects.toThrow('Consultas realizadas: 1.');
+  expect(searches).toEqual([['tienda.example.cr']]);
 });
 
 it('leaves specialist stores that do not sell the item category out of the search and keeps every store for custom items', async () => {
@@ -201,8 +212,8 @@ it('leaves specialist stores that do not sell the item category out of the searc
   ];
   const custom: CatalogItem = { ...microwave(), id: 'custom', category: 'equipamiento' };
 
-  await expect(quoteItemOnDemand(microwave(), { stores })).rejects.toThrow('Consultas realizadas: 1.');
-  await expect(quoteItemOnDemand(custom, { stores })).rejects.toThrow('Consultas realizadas: 1.');
+  await expect(quoteItemOnDemand(microwave(), { stores, discover: true })).rejects.toThrow('Consultas realizadas: 1.');
+  await expect(quoteItemOnDemand(custom, { stores, discover: true })).rejects.toThrow('Consultas realizadas: 1.');
 
   expect(searches).toEqual([['tienda.example.cr'], ['glassmarcr.com', 'fantini.cr', 'tienda.example.cr']]);
 });
@@ -222,7 +233,7 @@ it('updates a saved product link without a web search, keeps its saved reviews, 
   const update = await measureSpend(() => quoteItemOnDemand(item, { stores, tier: 'balanced' }));
   const discovery = await measureSpend(() => quoteItemOnDemand(item, { stores, tier: 'balanced', discover: true }));
 
-  expect(update.spend).toMatchObject({ search: 0, verify: 1 });
+  expect(update.spend).toMatchObject({ search: 0, verify: 0 });
   expect(update.result.quote).toMatchObject({ productUrl: saved, priceCrc: 43_000, review });
   expect(discovery.spend).toMatchObject({ search: 1 });
   expect([discovery.result.quote, ...discovery.result.alternatives!].map(({ productUrl }) => productUrl).sort())
@@ -237,9 +248,9 @@ it('keeps the review published on the product page and does not search the web f
     attributes: [microwaveRule.balanced], priceCrc: 40_000, availability: 'InStock', review: productUrl.endsWith('1111') ? review : undefined }]);
 
   modelStub(['https://tienda.example.cr/mw1111']);
-  const single = await measureSpend(() => quoteItemOnDemand(microwave(), { stores, tier: 'balanced' }));
+  const single = await measureSpend(() => quoteItemOnDemand(microwave(), { stores, tier: 'balanced', discover: true }));
   modelStub(['https://tienda.example.cr/mw1111', 'https://tienda.example.cr/mw2222']);
-  const pair = await measureSpend(() => quoteItemOnDemand(microwave(), { stores, tier: 'balanced' }));
+  const pair = await measureSpend(() => quoteItemOnDemand(microwave(), { stores, tier: 'balanced', discover: true }));
 
   expect(single.spend.search).toBe(1);
   expect(single.result.quote.review).toEqual(review);
@@ -249,19 +260,21 @@ it('keeps the review published on the product page and does not search the web f
 it('classifies the first three candidates from several stores in one call and does not read the rest', async () => {
   online();
   modelStub();
+  const blenderRule = householdRules.find((rule) => rule.family === 'Licuadora')!;
+  const blender: CatalogItem = { ...microwave(), id: 'blender', name: 'Licuadora', category: 'electrodomesticos' };
   vi.mocked(fetchProductPage).mockImplementation(async (url) => {
-    if (url.includes('aliss.cr')) return magentoPage([1, 2, 3, 4].map((n) => ({ name: `Microondas ${n}0 litros`, key: `microondas-${n}`, price: 40_000 + n, description: microwaveRule.balanced })));
+    if (url.includes('aliss.cr')) return magentoPage([1, 2, 3, 4].map((n) => ({ name: `Licuadora ${n} velocidades`, key: `licuadora-${n}`, price: 40_000 + n, description: blenderRule.balanced })));
     return { url, html: JSON.stringify({ resources: { results: { products: [1, 2, 3].map((n) => (
-      { title: `Microondas ${n}`, url: `/es-cr/products/epa-${n}`, body: microwaveRule.balanced, price: String(60_000 + n), available: true })) } } }) };
+      { title: `Licuadora ${n}`, url: `/es-cr/products/epa-${n}`, body: blenderRule.balanced, price: String(60_000 + n), available: true })) } } }) };
   });
-  vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl, title: 'Microondas 20 litros',
-    attributes: [microwaveRule.balanced], priceCrc: 70_000, availability: 'InStock' }]);
+  vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl, title: 'Licuadora 1.5 litros',
+    attributes: [blenderRule.balanced], priceCrc: 70_000, availability: 'InStock' }]);
   const stores = [
     { name: 'Aliss', websiteUrl: 'https://aliss.cr/' },
     { name: 'EPA', websiteUrl: 'https://cr.epaenlinea.com/es-cr', probeKind: 'shopify' },
   ];
 
-  const result = await quoteItemOnDemand(microwave(), { stores, tier: 'balanced' });
+  const result = await quoteItemOnDemand(blender, { stores, tier: 'balanced' });
 
   expect(vi.mocked(fetchJsonLdOffers).mock.calls.map(([url]) => url)).toEqual(['https://cr.epaenlinea.com/es-cr/products/epa-2']);
   expect([result.quote, ...result.alternatives!]).toHaveLength(3);

@@ -2,7 +2,8 @@ import { budgetProfiles, quotesForTier } from '../../shared/budgetProfiles.js';
 import { purchaseName } from '../../shared/showerEnclosure.js';
 import { generalRule, householdRules, type HouseholdGuide, type HouseholdRule } from '../../shared/householdGuide.js';
 import { classificationFrom, classificationInstructions, classifyOffer, evaluations, offerEvidence, unverifiedClassification } from './guideClassification.js';
-import { pricingRequest, rememberVerification, verifyRequest } from './pricingRequest.js';
+import { cachedVerification, pricingRequest, rememberVerification, verifyRequest } from './pricingRequest.js';
+import { signalEvaluations } from './tierSignals.js';
 import { itemSpecifications, tierDescription } from '../../shared/itemSpecifications.js';
 import { isPurchaseSet } from '../../shared/purchaseUnit.js';
 import type { BudgetTier, CatalogItem, FurnishingProject, LineItemQuote } from '../../shared/types.js';
@@ -112,8 +113,29 @@ function combinedQuery(item: CatalogItem, tier: BudgetTier, evidence: string, ru
   };
 }
 
+const classificationAnswer = z.object({ evaluaciones: evaluations });
+
+/**
+ * Decides an offer without a model call: from literal guide markers when the item has no personal requirements,
+ * or from an answer already given for the same sheet. Undefined means the model has to read the sheet.
+ */
+function assessWithoutModel(item: CatalogItem, tier: BudgetTier, offer: ParsedOffer, rules: HouseholdRule[], guide: HouseholdGuide): OfferAssessment | undefined {
+  if (!rules.length) return;
+  const evidence = offerEvidence(offer);
+  if (classificationOnly(item, tier)) {
+    const signals = signalEvaluations(rules, evidence);
+    if (signals) return fromClassification(classificationFrom(signals, evidence, rules, tier, guide));
+    const cached = cachedVerification(classificationInstructions, { definiciones: guide.general, reglas: rules, ficha: evidence }, classificationAnswer);
+    return cached && fromClassification(classificationFrom(cached.evaluaciones, evidence, rules, tier, guide));
+  }
+  const cached = cachedVerification(combinedInstructions, combinedQuery(item, tier, evidence, rules, guide), combinedAssessment);
+  return cached && fromCombined(item, tier, evidence, rules, guide, cached);
+}
+
 /** Checks the item's requirements and the guide tier of one offer, in a single model call when both are needed. */
 export async function assessOffer(item: CatalogItem, tier: BudgetTier, offer: ParsedOffer, rules: HouseholdRule[], guide: HouseholdGuide): Promise<OfferAssessment> {
+  const known = assessWithoutModel(item, tier, offer, rules, guide);
+  if (known) return known;
   if (classificationOnly(item, tier)) return fromClassification(await classifyOffer(offer, rules, tier, guide));
   const offline = offlineReason();
   if (offline) return { reason: offline + ' No se pudo verificar la ficha personalizada.' };
@@ -159,12 +181,21 @@ async function assessBatch(item: CatalogItem, tier: BudgetTier, offers: ParsedOf
   }
 }
 
-/** Classifies offers in batches of three, and checks a single offer with the individual request. */
+/**
+ * Decides each offer from guide markers or a cached answer first. The rest are classified in batches of three,
+ * and a single remaining offer uses the individual request.
+ */
 export async function assessOffers(item: CatalogItem, tier: BudgetTier, offers: ParsedOffer[], rules: HouseholdRule[], guide: HouseholdGuide): Promise<OfferAssessment[]> {
-  if (offers.length <= 1) return Promise.all(offers.map((offer) => assessOffer(item, tier, offer, rules, guide)));
-  const assessments: OfferAssessment[] = [];
-  for (let index = 0; index < offers.length; index += OFFER_BATCH) {
-    assessments.push(...await assessBatch(item, tier, offers.slice(index, index + OFFER_BATCH), rules, guide));
+  const assessments = offers.map((offer) => assessWithoutModel(item, tier, offer, rules, guide));
+  const unknown = assessments.flatMap((assessment, index) => assessment ? [] : [index]);
+  if (unknown.length <= 1) {
+    for (const index of unknown) assessments[index] = await assessOffer(item, tier, offers[index]!, rules, guide);
+    return assessments as OfferAssessment[];
   }
-  return assessments;
+  for (let start = 0; start < unknown.length; start += OFFER_BATCH) {
+    const indexes = unknown.slice(start, start + OFFER_BATCH);
+    const batch = await assessBatch(item, tier, indexes.map((index) => offers[index]!), rules, guide);
+    indexes.forEach((index, position) => { assessments[index] = batch[position]; });
+  }
+  return assessments as OfferAssessment[];
 }

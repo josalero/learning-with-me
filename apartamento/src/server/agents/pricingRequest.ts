@@ -32,16 +32,17 @@ export async function measureSpend<T>(work: () => Promise<T>): Promise<{ result:
 export async function quoteWithSpendLog<T>(item: { itemId: string; tier: string }, work: () => Promise<T>, total?: ModelSpend): Promise<T> {
   const spend = blankSpend();
   const started = Date.now();
-  const finish = (outcome: 'priced' | 'failed') => {
+  const finish = (outcome: 'priced' | 'failed', reason?: string) => {
     if (total) { total.usd += spend.usd; total.search += spend.search; total.verify += spend.verify; total.cache += spend.cache; }
-    logAiSpend({ kind: 'item', itemId: item.itemId, tier: item.tier, outcome, ms: Date.now() - started, usd: usd(spend.usd), search: spend.search, verify: spend.verify, cache: spend.cache });
+    logAiSpend({ kind: 'item', itemId: item.itemId, tier: item.tier, outcome, ms: Date.now() - started, usd: usd(spend.usd), search: spend.search, verify: spend.verify, cache: spend.cache,
+      ...(reason ? { reason: reason.slice(0, 400) } : {}) });
   };
   try {
     const result = await spendMeter.run(spend, work);
     finish('priced');
     return result;
   } catch (error) {
-    finish('failed');
+    finish('failed', error instanceof Error ? error.message : undefined);
     throw error;
   }
 }
@@ -61,7 +62,7 @@ export async function pricingRequest(instructions: string, query: unknown, mode:
       max_completion_tokens: mode === 'verify' ? 4000 : 1200,
       usage: { include: true },
       ...(mode === 'verify' ? { response_format: { type: 'json_object' }, temperature: 0 } : {
-        stop_server_tools_when: [{ type: 'step_count_is', step_count: 4 }],
+        stop_server_tools_when: [{ type: 'step_count_is', step_count: 2 }],
         tools: [{ type: 'openrouter:web_search', parameters: {
           max_results: domains.length > 1 ? 8 : 4,
           ...(domains.length ? { engine: 'exa', allowed_domains: domains } : {}),
@@ -91,8 +92,9 @@ export async function pricingRequest(instructions: string, query: unknown, mode:
   return data.choices[0].message.content ?? '';
 }
 
-const VERIFICATION_CACHE_LIMIT = 2000;
-const VERIFICATION_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const VERIFICATION_CACHE_LIMIT = 10_000;
+/** The key covers the model, the instructions and the exact sheet text, so a changed sheet or guide gets a new answer; age alone does not stale it. */
+const VERIFICATION_CACHE_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 type CacheEntry = { value: Promise<unknown>; resolved?: unknown; expiresAt: number };
 const verificationCache = new Map<string, CacheEntry>();
 let loadedFrom: string | undefined;
@@ -175,6 +177,18 @@ export function rememberVerification(instructions: string, query: unknown, value
   const entry: CacheEntry = { value: Promise.resolve(value), resolved: value, expiresAt: Date.now() + VERIFICATION_CACHE_TTL_MS };
   storeEntry(verificationKey(instructions, query), entry);
   schedulePersist();
+}
+
+/** Returns an answer already validated under the key a single verification would use, without calling the model. */
+export function cachedVerification<T>(instructions: string, query: unknown, schema: z.ZodType<T>): T | undefined {
+  ensureLoaded();
+  const cached = verificationCache.get(verificationKey(instructions, query));
+  if (!cached || cached.expiresAt <= Date.now() || cached.resolved === undefined) return;
+  const parsed = schema.safeParse(cached.resolved);
+  if (!parsed.success) return;
+  const spend = spendMeter.getStore();
+  if (spend) spend.cache++;
+  return parsed.data;
 }
 
 /**

@@ -13,7 +13,7 @@ const MAGENTO_HOSTS = new Set(['aliss.cr']);
  * Stores whose search is closed to bots (robots.txt) or rendered in the browser, but whose sitemap lists every
  * product page by name and whose product pages publish JSON-LD offers. `product` matches product page paths.
  */
-const SITEMAP_STORES: Record<string, { sitemap: string; product: RegExp }> = {
+export const SITEMAP_STORES: Record<string, { sitemap: string; product: RegExp }> = {
   'tiendamonge.com': { sitemap: 'https://www.tiendamonge.com/media/sitemap_tienda_monge_cr.xml', product: /^\/[a-z0-9-]+-\d{5,}$/ },
   'cemaco.co.cr': { sitemap: 'https://www.cemaco.co.cr/sitemap.xml', product: /^\/products\/\d+\/[a-z0-9-]+$/ },
   'ahorraya.app': { sitemap: 'https://www.ahorraya.app/sitemap.xml', product: /^\/precios\/(?!categoria\/)[a-z0-9-]+\/[a-z0-9-]+$/ },
@@ -34,11 +34,11 @@ const STOP_WORDS = ['para', 'con', 'del', 'las', 'los', 'una', 'juego', 'set', '
  */
 export type CatalogCandidate = { title: string; description: string; productUrl: string; price?: number; offer?: ParsedOffer };
 
-function host(url: URL) {
+export function host(url: URL) {
   return url.hostname.toLowerCase().replace(/^www\./, '');
 }
 
-function platform(website: URL, probeKind?: string): Platform | undefined {
+export function platform(website: URL, probeKind?: string): Platform | undefined {
   if (MAGENTO_HOSTS.has(host(website))) return 'magento';
   if (SITEMAP_STORES[host(website)]) return 'sitemap';
   if (host(website) === MISTER_PRECIOS) return 'misterprecios';
@@ -71,11 +71,11 @@ function stem(word: string) {
   return word.replace(/(?:es|s)$/, '');
 }
 
-function mentions(words: string[], keyword: string) {
+export function mentions(words: string[], keyword: string) {
   return words.some((word) => stem(word) === stem(keyword) || (keyword.length > 4 && word.startsWith(keyword)));
 }
 
-function locations(xml: string) {
+export function locations(xml: string) {
   return [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map(([, location]) => location!.replaceAll('&amp;', '&'));
 }
 
@@ -132,7 +132,30 @@ export function catalogKeywords(item: CatalogItem) {
   return name.split(/[^a-z0-9]+/).filter((word) => word.length > 2 && !STOP_WORDS.includes(word));
 }
 
-function text(html: string | null | undefined) {
+/** Room names describe where the item goes, not what the store calls it, and make a store search that needs every word miss. */
+const ROOM_WORDS = ['cocina', 'sala', 'principal', 'isla', 'habitacion', 'dormitorio', 'terraza', 'bano', 'airbnb'];
+/** Names stores use for the same product. Keys and values are normalized single words, safe inside a GraphQL string literal. */
+const SYNONYMS: Record<string, string[]> = {
+  abanico: ['ventilador'], ventilador: ['abanico'], taburete: ['butaco', 'banco'], butaco: ['taburete'],
+  refrigeradora: ['refrigerador', 'nevera'], refrigerador: ['refrigeradora'], televisor: ['pantalla'],
+  olla: ['bateria'], utensilio: ['espatula', 'cucharon'], cama: ['colchon'], escritorio: ['repisa'], sofa: ['futon'],
+  regadera: ['ducha'], cabezal: ['regadera'], vajilla: ['platos'],
+};
+const CATALOG_QUERIES = 4;
+
+/** Search variants, broadest last: the full name, the name without room words, each synonym with the other words, then the main noun. */
+export function catalogQueries(item: CatalogItem): string[][] {
+  const keywords = catalogKeywords(item);
+  if (!keywords.length) return [];
+  const main = keywords[0]!;
+  const product = keywords.filter((word) => !ROOM_WORDS.includes(word));
+  const synonyms = SYNONYMS[main] ?? SYNONYMS[main.replace(/s$/, '')] ?? SYNONYMS[main.replace(/es$/, '')] ?? [];
+  const variants = [keywords, product, ...synonyms.map((word) => [word, ...product.slice(1)]), [main]];
+  const unique = new Map(variants.filter((words) => words.length).map((words) => [words.join(' '), words]));
+  return [...unique.values()].slice(0, CATALOG_QUERIES);
+}
+
+export function text(html: string | null | undefined) {
   return html ? load(html).text().replace(/\s+/g, ' ').trim() : '';
 }
 
@@ -201,21 +224,29 @@ export function catalogCandidate(offer: ParsedOffer): CatalogCandidate {
   return { title: offer.title, description: offer.description ?? '', productUrl: offer.productUrl, price: offer.priceCrc ?? offer.priceUsd, offer };
 }
 
-/**
- * Searches the store's own catalog, sitemap, or comparator listing for the item, without a web search.
- * Returns undefined when the store has none of them.
- */
-export async function searchStoreCatalog(item: CatalogItem, website: URL, probeKind?: string): Promise<CatalogCandidate[] | undefined> {
-  const kind = platform(website, probeKind);
-  if (!kind) return;
-  const keywords = catalogKeywords(item);
-  if (!keywords.length) return [];
+async function platformCandidates(kind: Platform, website: URL, keywords: string[]): Promise<CatalogCandidate[]> {
   if (kind === 'magento') return (await magentoOffers(website.origin, `search: "${keywords.join(' ')}"`)).map(catalogCandidate);
   // WooCommerce matches the whole phrase, so the main noun finds more candidates than the full name.
   if (kind === 'woocommerce') return (await wooOffers(website, new URLSearchParams({ search: keywords[0]!.replace(/s$/, '') }))).map(catalogCandidate);
   if (kind === 'sitemap') return sitemapCandidates(website, keywords);
   if (kind === 'misterprecios') return misterPreciosCandidates(website, keywords);
   return shopifyCandidates(website, keywords);
+}
+
+/**
+ * Searches the store's own catalog, sitemap, or comparator listing for the item, without a web search.
+ * Broader search variants run only while no candidate passes `fits`. Returns undefined when the store has none of them.
+ */
+export async function searchStoreCatalog(item: CatalogItem, website: URL, probeKind?: string,
+  fits: (candidate: CatalogCandidate) => boolean = () => true): Promise<CatalogCandidate[] | undefined> {
+  const kind = platform(website, probeKind);
+  if (!kind) return;
+  const found = new Map<string, CatalogCandidate>();
+  for (const keywords of catalogQueries(item)) {
+    for (const candidate of await platformCandidates(kind, website, keywords)) found.set(candidate.productUrl, candidate);
+    if ([...found.values()].some(fits)) break;
+  }
+  return [...found.values()];
 }
 
 /** Reads one saved product through the store's catalog API. Returns undefined when its product page should be read instead. */

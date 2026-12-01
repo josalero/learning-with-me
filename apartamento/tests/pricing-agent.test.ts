@@ -87,7 +87,7 @@ it('searches using specs from the selected tier and gives its verified matches p
     description: productUrl === preferred ? 'Respaldo alto.' : undefined,
     review: { rating: 4.8, count: 50, sourceUrl: productUrl },
   }]);
-  const result = await quoteItemOnDemand(item, { tier: 'balanced' });
+  const result = await quoteItemOnDemand(item, { tier: 'balanced', discover: true });
   expect(search).toHaveBeenCalledTimes(3);
   expect(result.alternatives).toEqual([]);
   expect(result.quote).toMatchObject({ productUrl: preferred, description: 'Respaldo alto.', tier: 'balanced' });
@@ -115,7 +115,7 @@ it('quotes pending items in a bounded parallel pool and uses prices published by
     review: { rating: 4.7, count: 31, sourceUrl: 'https://tienda.example.cr/producto' },
   }]);
   const activity: QuoteActivity[] = [];
-  const result = await quoteProjectItems(project, (event) => activity.push(event));
+  const result = await quoteProjectItems(project, (event) => activity.push(event), undefined, 'pending', undefined, undefined, true);
 
   expect(maximum).toBe(QUOTE_CONCURRENCY);
   expect(result.quoted).toEqual(project.items.map(({ id }) => id));
@@ -158,7 +158,7 @@ it('searches every registered website in one request and compares only verified 
   });
   const activity: QuoteActivity[] = [];
 
-  const result = await quoteItemOnDemand(item, { stores, onActivity: (event) => activity.push(event) });
+  const result = await quoteItemOnDemand(item, { stores, discover: true, onActivity: (event) => activity.push(event) });
 
   expect(searches).toEqual([{
     domains: ['a.example.cr', 'b.example.cr', 'c.example.cr', 'd.example.cr'],
@@ -214,7 +214,7 @@ it('refreshes only the requested tier and preserves existing prices in other tie
     } },
   ]);
 
-  const result = await quoteProjectItems(project, undefined, undefined, 'all', 'premium');
+  const result = await quoteProjectItems(project, undefined, undefined, 'all', 'premium', undefined, true);
   expect(labels).toEqual(['Gama alta']);
   expect(result.saved).toEqual([{ itemId: item.id, tier: 'premium' }]);
   expect(quotesForTier(result.project.items[0]!, 'balanced')).toEqual(quotesForTier(item, 'balanced'));
@@ -263,6 +263,8 @@ it('keeps a supplied URL pending when its published evidence cannot confirm the 
   vi.stubGlobal('fetch', verifier);
   await expect(quoteItemOnDemand(item, { productUrl, tier: 'premium' })).rejects.toThrow('verificar los requisitos');
   vi.stubEnv('AI_OFFLINE_STUB', '1');
+  await expect(quoteItemOnDemand(item, { productUrl, tier: 'premium' })).rejects.toThrow('verificar los requisitos');
+  clearVerificationCache();
   await expect(quoteItemOnDemand(item, { productUrl, tier: 'premium' })).rejects.toThrow('modo sin IA');
   expect(verifier).toHaveBeenCalledOnce();
 });
@@ -292,12 +294,12 @@ it('prefers a confirmed style within the selected tier even when a cheaper produ
       evidenciaPreferencias: ficha.includes('hotelero') ? ['Diseño hotelero.'] : [],
     })));
   }));
-  const result = await quoteItemOnDemand(item, { tier: 'balanced' });
+  const result = await quoteItemOnDemand(item, { tier: 'balanced', discover: true });
   expect(result.quote.productUrl).toBe(hotel);
   vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl,
     title: 'Cama King', attributes: publishedAttributes(['Base de cama']), description: 'Diseño clásico.', priceCrc: productUrl === hotel ? 160000 : 120000,
   }]);
-  expect((await quoteItemOnDemand(item, { tier: 'balanced' })).quote.productUrl).toBe(plain);
+  expect((await quoteItemOnDemand(item, { tier: 'balanced', discover: true })).quote.productUrl).toBe(plain);
 });
 
 it('does not accept an otherwise compatible direct link when the selected color lacks variant evidence', async () => {

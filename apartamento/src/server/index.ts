@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { registerReferenceRoutes } from './routes/references.js';
 import { registerApiRoutes } from './routes/api.js';
 import { syncAllProjectsFxRate } from './services/fxProjectSync.js';
+import { scheduleProductIndexRefresh } from './services/productIndexJob.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -42,6 +43,7 @@ async function main(): Promise<void> {
       app.log.warn({ err }, 'FX sync skipped at startup');
     }
   }
+  if (process.env.PRODUCT_INDEX_REFRESH !== '0') scheduleProductIndexRefresh(app.log);
   registerReferenceRoutes(app, path.join(root, 'public/assets'));
   const clientDist = path.join(root, 'dist/client');
   const publicDir = path.join(root, 'public');

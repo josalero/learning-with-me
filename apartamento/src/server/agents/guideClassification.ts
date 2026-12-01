@@ -32,6 +32,22 @@ function aliasFamilies(name: string) {
   return Object.hasOwn(aliases, name) ? aliases[name] : aliasPatterns.find(([pattern]) => pattern.test(name))?.[1];
 }
 
+const GENERIC_WORDS = new Set(['juego', 'set', 'kit', 'de', 'del', 'la', 'el', 'los', 'las', 'y', 'o', 'para', 'con']);
+
+/** The first word that names the product, singular, so "Juego de vasos" and "Vasos y jarras" share "vaso". */
+function headWord(text: string) {
+  const word = normalizeSearch(text).split(/[^a-z0-9]+/).find((entry) => entry.length > 2 && !GENERIC_WORDS.has(entry));
+  return word?.replace(/(?:es|s)$/, '');
+}
+
+/** The family whose name starts with the item's head word, when exactly one does. Ambiguous names are left to the model. */
+function familyByHeadWord(name: string, rules: HouseholdRule[]) {
+  const head = headWord(name);
+  if (!head || head.length < 4) return;
+  const matches = rules.filter((rule) => headWord(rule.family) === head);
+  return matches.length === 1 ? matches : undefined;
+}
+
 export async function guideRulesFor(item: CatalogItem, guide: HouseholdGuide = originalGuide): Promise<HouseholdRule[]> {
   const name = normalizeSearch(item.name);
   const identity = name + ' ' + normalizeSearch(item.articleType ?? '');
@@ -44,6 +60,10 @@ export async function guideRulesFor(item: CatalogItem, guide: HouseholdGuide = o
   if (names) {
     const rules = householdRules.filter((rule) => names.includes(rule.family));
     return rules.length === names.length ? rules : [];
+  }
+  if (!item.articleType && !/\s[+/]\s|\bo\b/.test(name)) {
+    const byName = familyByHeadWord(name, householdRules);
+    if (byName) return byName;
   }
   if (offlineReason()) return [];
   const { familias } = await verifyRequest(

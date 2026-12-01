@@ -558,9 +558,9 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
     if (!user) return;
     const { projectId } = request.params as { projectId: string };
     const filters = z.object({ scope: z.enum(['pending', 'all']).default('pending'), zoneId: z.string().min(1).max(80).nullable().optional(),
-      tier: z.enum(BUDGET_TIERS).optional() }).strict().safeParse(request.body ?? {});
+      tier: z.enum(BUDGET_TIERS).optional(), discover: z.boolean().default(false) }).strict().safeParse(request.body ?? {});
     if (!filters.success) return reply.code(400).send({ error: 'Elige qué artículos cotizar.' });
-    const { scope, zoneId } = filters.data;
+    const { scope, zoneId, discover } = filters.data;
     const db = getDb();
     const project = await loadOwnedProject(db, user.workspaceId, projectId);
     if (!project) return reply.code(404).send({ error: 'Project not found' });
@@ -572,7 +572,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
       items: project.items.filter((item) => zoneId === null ? !zoneIds.has(item.zoneId) : item.zoneId === zoneId),
     };
     return respondWithProgress(request, reply, async (publish: (activity: QuoteActivity) => void) => {
-      const result = await quoteProjectItems(scopeProject, publish, await listWorkspaceStores(user.workspaceId), scope, tier, await loadGuide(db, user.workspaceId));
+      const result = await quoteProjectItems(scopeProject, publish, await listWorkspaceStores(user.workspaceId), scope, tier, await loadGuide(db, user.workspaceId), discover);
       const before = new Map(scopeProject.items.map((item) => [item.id, item]));
       const priced = new Map(result.project.items.map((item) => [item.id, item]));
       const changedDuringQuote = (item: CatalogItem, tier: BudgetQuote['tier']) =>

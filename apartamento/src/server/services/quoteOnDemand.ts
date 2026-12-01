@@ -5,7 +5,7 @@ import { purchaseName } from '../../shared/showerEnclosure.js';
 import { productProvenance } from '../../shared/brands.js';
 import { isPurchaseSet } from '../../shared/purchaseUnit.js';
 import { normalizeSearch } from '../../shared/search.js';
-import { findSimanOffers, simanTerm } from '../scrapers/siman.js';
+import { findSimanOffers } from '../scrapers/siman.js';
 import { budgetQuoteJobs, DEFAULT_BUDGET_TIER, primaryBudgetTier, quoteTier, quotesForTier } from '../../shared/budgetProfiles.js';
 import { ENOUGH_VERIFIED_OFFERS, QUOTE_CONCURRENCY, type BudgetQuote, type BudgetTier, type CatalogItem, type FurnishingProject, type LineItemQuote, type QuoteActivity, type QuoteSearch, type StoreRef } from '../../shared/types.js';
 import { offlineReason } from '../agents/modelRouter.js';
@@ -17,7 +17,8 @@ import { fetchJsonLdOffers } from '../scrapers/fetchPage.js';
 import type { ParsedOffer } from '../scrapers/jsonld-offer.js';
 import { assertPublicHttpUrl, matchesStoreWebsite } from '../scrapers/ssrf-guard.js';
 import { HOME_STORES, SEED_STORES, storeSellsCategory } from '../scrapers/stores-seed.js';
-import { catalogCandidate, coveredByComparator, orderForTier, readStoreCatalogProduct, searchStoreCatalog, type CatalogCandidate } from '../scrapers/storeCatalog.js';
+import { coveredByComparator, orderForTier, readStoreCatalogProduct, type CatalogCandidate } from '../scrapers/storeCatalog.js';
+import { findStoreCandidates } from './productSources.js';
 import { rankReviewedProducts, type PricedProduct } from './reviewRanking.js';
 
 export type QuoteMode = 'url' | 'agent';
@@ -29,7 +30,7 @@ const CATALOG_ATTEMPTS_PER_STORE = 6;
 type QuoteOptions = {
   guide?: HouseholdGuide;
   productUrl?: string;
-  /** Search the stores for new products even when a saved product link still has a valid price. */
+  /** Search the stores for new products, including the paid web search, even when a saved product link still has a valid price. */
   discover?: boolean;
   tier?: BudgetTier;
   region?: FurnishingProject['region'];
@@ -207,16 +208,16 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
       const website = publicUrl(store.websiteUrl);
       if (!website) return;
       let candidates: CatalogCandidate[] | undefined;
+      const fits = ({ title, description }: CatalogCandidate) => matchesPurchase(item, title, description, tier);
       try {
-        candidates = website.origin === 'https://cr.siman.com' && tier === DEFAULT_BUDGET_TIER && simanTerm(item)
-          ? (await findSimanOffers(item, website)).map(catalogCandidate) : await searchStoreCatalog(item, website, store.probeKind);
+        candidates = await findStoreCandidates({ item, tier, website, probeKind: store.probeKind, fits });
         if (candidates) counts.queries++;
       } catch {
         counts.queries++;
         counts.errors++;
       }
       if (!candidates) return { missing: website };
-      return { website, fitting: orderForTier(candidates.filter(({ title, description }) => matchesPurchase(item, title, description, tier)), tier).slice(0, CATALOG_ATTEMPTS_PER_STORE) };
+      return { website, fitting: orderForTier(candidates.filter(fits), tier).slice(0, CATALOG_ATTEMPTS_PER_STORE) };
     }));
     const groups = lookedUp.flatMap((result) => result && 'fitting' in result ? [result] : []);
     const queue: { website: URL; candidate: CatalogCandidate }[] = [];
@@ -242,8 +243,12 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
     const registeredSites = registered.flatMap((store) => publicUrl(store.websiteUrl) ?? []);
     const searchable = lookedUp.flatMap((result) => result && 'missing' in result ? [result.missing] : [])
       .filter((website) => !coveredByComparator(website, registeredSites));
-    // One web search covers every store without a readable catalog, and only runs when the catalogs fell short.
-    if (!offline && products.length < ENOUGH_VERIFIED_OFFERS && (searchable.length || !registered.length)) {
+    // The paid web search runs only when the user asks for it; store catalogs and comparators are read for free.
+    const wantsWebSearch = products.length < ENOUGH_VERIFIED_OFFERS && (searchable.length > 0 || !registered.length);
+    if (wantsWebSearch && !options.discover && !products.length) {
+      reasons.add('Los catálogos de las tiendas no dieron un precio. Usá «Buscar en tiendas» para buscar en la web con IA.');
+    }
+    if (!offline && options.discover && wantsWebSearch) {
       counts.queries++;
       const links = await findProductPages(item, options.region, searchable, tier, rules, guide.general)
         .catch(() => { counts.errors++; return []; });
@@ -306,7 +311,7 @@ export function replaceTierQuotes(item: CatalogItem, tier: BudgetTier, quotes: L
 }
 
 export async function quoteProjectItems(project: FurnishingProject, onActivity?: (activity: QuoteActivity) => void, stores?: QuoteStore[],
-  scope: 'pending' | 'all' = 'pending', tier: BudgetTier = primaryBudgetTier(project), guide = originalGuide): Promise<{
+  scope: 'pending' | 'all' = 'pending', tier: BudgetTier = primaryBudgetTier(project), guide = originalGuide, discover = false): Promise<{
   project: FurnishingProject;
   quoted: string[];
   saved: BudgetQuote[];
@@ -322,7 +327,7 @@ export async function quoteProjectItems(project: FurnishingProject, onActivity?:
   async function worker() {
     for (const [index, { item, tier }] of jobs) {
       try {
-        const { quote, alternatives = [] } = await quoteWithSpendLog({ itemId: item.id, tier }, () => quoteItemOnDemand(item, { region: project.region, usdCrcRate: project.usdCrcRate, onActivity, stores, tier, guide }), spend);
+        const { quote, alternatives = [] } = await quoteWithSpendLog({ itemId: item.id, tier }, () => quoteItemOnDemand(item, { region: project.region, usdCrcRate: project.usdCrcRate, onActivity, stores, tier, guide, discover }), spend);
         results[index] = { itemId: item.id, tier, quotes: [quote, ...alternatives] };
         onActivity?.(quoteActivity(item, 'saving', 'Precio verificado en ' + quote.storeName + '.', tier));
       } catch (error) {

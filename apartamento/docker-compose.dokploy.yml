@@ -39,7 +39,10 @@ services:
       OPENROUTER_MODEL_BALANCED: ${OPENROUTER_MODEL_BALANCED:-}
       OPENROUTER_MODEL_FRONTIER: ${OPENROUTER_MODEL_FRONTIER:-}
       OPENROUTER_MODEL_VERIFY: ${OPENROUTER_MODEL_VERIFY:-}
+      OPENROUTER_MODEL_PRICING: ${OPENROUTER_MODEL_PRICING:-}
       VERIFICATION_CACHE_FILE: /app/data/verification-cache.json
+      PRODUCT_INDEX_FILE: /app/data/product-index.json
+      PRODUCT_INDEX_REFRESH: ${PRODUCT_INDEX_REFRESH:-1}
     volumes:
       - natarundi_verify_cache:/app/data
     networks:

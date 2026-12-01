@@ -27,6 +27,7 @@ services:
       PORT: '8080'
       DATABASE_URL: postgresql://app:app@db:5432/natarundi
       VERIFICATION_CACHE_FILE: /app/data/verification-cache.json
+      PRODUCT_INDEX_FILE: /app/data/product-index.json
     volumes:
       - natarundi_verify_cache:/app/data
     depends_on:
