@@ -11,7 +11,7 @@ import { clearVerificationCache } from '../src/server/agents/pricingRequest.js';
 vi.mock('../src/server/scrapers/fetchPage.js', () => ({ fetchJsonLdOffers: vi.fn(), fetchProductReviews: vi.fn() }));
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.resetAllMocks(); clearVerificationCache(); });
 
-type ModelQuery = { reglas?: HouseholdRule[]; ficha?: string; articulo?: string };
+type ModelQuery = { reglas?: HouseholdRule[]; ficha?: string; articulo?: string; fichas?: { indice: number; ficha: string }[] };
 
 function reply(content: unknown) {
   return Response.json({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) } }] });
@@ -27,7 +27,16 @@ function guideEvaluations(query: ModelQuery) {
 
 function guideResponse(query: ModelQuery) {
   if (!query.reglas || query.articulo) return;
+  if (query.fichas) return reply({ fichas: query.fichas.map((sheet) => ({ indice: sheet.indice, evaluaciones: guideEvaluations({ ...query, ficha: sheet.ficha }) })) });
   return reply({ evaluaciones: guideEvaluations(query) });
+}
+
+function sheetVerdicts(query: ModelQuery, verdict: (ficha: string) => Record<string, unknown>) {
+  const sheets = query.fichas ?? [{ indice: 0, ficha: query.ficha ?? '' }];
+  const fichas = sheets.map((sheet) => ({ indice: sheet.indice, ...verdict(sheet.ficha), evaluaciones: guideEvaluations({ ...query, ficha: sheet.ficha }) }));
+  if (query.fichas) return { fichas };
+  const { indice: _indice, ...single } = fichas[0]!;
+  return single;
 }
 
 function publishedAttributes(families: string[], tier: 'balanced' | 'premium' = 'balanced') {
@@ -55,13 +64,14 @@ it('searches using specs from the selected tier and gives its verified matches p
       expect(query.tipo).toBe('Queen');
       expect(query.color).toBe('Nogal');
       expect(query.descripcion).toBe('Material: madera.\nRespaldo: alto.');
-      const wood = query.ficha.includes('madera');
-      const assessment = {
-        requisitosSinConfirmar: wood ? [] : ['material de madera', 'respaldo alto'],
-        evidenciaRequisitos: wood ? ['queen', 'madera', 'Respaldo alto.'] : ['queen'],
-        evidenciaPreferencias: [], evidenciaColor: 'color: Nogal',
-      };
-      return reply({ ...assessment, evaluaciones: guideEvaluations(query) });
+      return reply(sheetVerdicts(query, (ficha) => {
+        const wood = ficha.includes('madera');
+        return {
+          requisitosSinConfirmar: wood ? [] : ['material de madera', 'respaldo alto'],
+          evidenciaRequisitos: wood ? ['queen', 'madera', 'Respaldo alto.'] : ['queen'],
+          evidenciaPreferencias: [], evidenciaColor: 'color: Nogal',
+        };
+      }));
     }
     expect(query.tipoRequerido).toBe('Queen');
     expect(query.color).toBe('Nogal');
@@ -119,7 +129,7 @@ it('quotes pending items in a bounded parallel pool and uses prices published by
   }));
 });
 
-it('checks every registered website and compares only verified products on those sites', async () => {
+it('searches every registered website in one request and compares only verified products on those sites', async () => {
   vi.stubEnv('AI_OFFLINE_STUB', '0');
   vi.stubEnv('OPENROUTER_API_KEY', 'test-key');
   const item = buildNatarundiProject('workspace', 'project').items[0]!;
@@ -129,18 +139,14 @@ it('checks every registered website and compares only verified products on those
     { name: 'Tienda C', websiteUrl: 'https://c.example.cr/' },
     { name: 'Tienda D', websiteUrl: 'https://d.example.cr/' },
   ];
-  const visits: string[] = [];
+  const searches: { domains: string[]; sites: string[] }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
     const request = JSON.parse(String(options.body));
     const query = JSON.parse(request.messages[1].content);
     const guide = guideResponse(query);
     if (guide) return guide;
-    const { sitio } = query;
-    visits.push(sitio);
-    const domain = new URL(sitio).hostname.replace(/^www\./, '');
-    expect(request.tools[0].parameters.allowed_domains).toEqual([domain]);
-    if (domain === 'c.example.cr') return new Response(null, { status: 503 });
-    return Response.json({ choices: [{ message: { content: `https://outside.example.cr/producto\nhttps://${domain}/producto` } }] });
+    searches.push({ domains: request.tools[0].parameters.allowed_domains, sites: query.sitios });
+    return reply(['https://outside.example.cr/producto', 'https://a.example.cr/producto', 'https://b.example.cr/producto', 'https://d.example.cr/producto'].join('\n'));
   }));
   vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => {
     const host = new URL(productUrl).hostname;
@@ -154,13 +160,16 @@ it('checks every registered website and compares only verified products on those
 
   const result = await quoteItemOnDemand(item, { stores, onActivity: (event) => activity.push(event) });
 
-  expect(visits.sort()).toEqual(stores.map(({ websiteUrl }) => websiteUrl).sort());
+  expect(searches).toEqual([{
+    domains: ['a.example.cr', 'b.example.cr', 'c.example.cr', 'd.example.cr'],
+    sites: ['https://www.a.example.cr/costarica', 'https://b.example.cr/', 'https://c.example.cr/', 'https://d.example.cr/'],
+  }]);
   expect(vi.mocked(fetchJsonLdOffers).mock.calls.map(([url]) => url).sort()).toEqual([
     'https://a.example.cr/producto', 'https://b.example.cr/producto', 'https://d.example.cr/producto',
   ]);
-  expect(result.quote).toMatchObject({ storeName: 'Tienda B', priceCrc: 38_000, basis: 'published' });
-  expect(result.alternatives).toEqual([expect.objectContaining({ storeName: 'Tienda A', priceCrc: 42_000 })]);
-  expect(activity.some(({ detail }) => detail.includes('4/4 tiendas revisadas'))).toBe(true);
+  expect(result.quote).toMatchObject({ storeName: 'Tienda B', storeUrl: 'https://b.example.cr/', priceCrc: 38_000, basis: 'published' });
+  expect(result.alternatives).toEqual([expect.objectContaining({ storeName: 'Tienda A', storeUrl: 'https://www.a.example.cr/costarica', priceCrc: 42_000 })]);
+  expect(activity.map(({ detail }) => detail)).toContain('Buscando fichas de producto en las tiendas.');
 
   vi.mocked(fetchJsonLdOffers).mockResolvedValue([]);
   await expect(quoteItemOnDemand({ ...item, quotes: [result.quote] }, { stores }))
@@ -210,8 +219,8 @@ it('refreshes only the requested tier and preserves existing prices in other tie
   expect(result.saved).toEqual([{ itemId: item.id, tier: 'premium' }]);
   expect(quotesForTier(result.project.items[0]!, 'balanced')).toEqual(quotesForTier(item, 'balanced'));
   expect(quotesForTier(result.project.items[0]!, 'premium')).toHaveLength(3);
-  expect(quotesForTier(result.project.items[0]!, 'premium')[0]).toMatchObject({
-    priceCrc: 410_000, productUrl: 'https://tienda.example.cr/alto', review: { count: 90, sourceUrl: 'https://reviews.example.cr/nevera' },
+    expect(quotesForTier(result.project.items[0]!, 'premium')[0]).toMatchObject({
+    priceCrc: 510_000, productUrl: 'https://tienda.example.cr/alternativa', review: { count: 90, sourceUrl: 'https://tienda.example.cr/alternativa' },
   });
 });
 
@@ -277,11 +286,11 @@ it('prefers a confirmed style within the selected tier even when a cheaper produ
     const guide = guideResponse(query);
     if (guide) return guide;
     expect(JSON.stringify(query)).not.toContain('pino');
-    return reply(request.tools ? [plain, hotel].join('\n') : {
+    if (request.tools) return reply([plain, hotel].join('\n'));
+    return reply(sheetVerdicts(query, (ficha) => ({
       requisitosSinConfirmar: [], evidenciaRequisitos: ['Cama King'],
-      evidenciaPreferencias: query.ficha.includes('hotelero') ? ['Diseño hotelero.'] : [],
-      evaluaciones: guideEvaluations(query),
-    });
+      evidenciaPreferencias: ficha.includes('hotelero') ? ['Diseño hotelero.'] : [],
+    })));
   }));
   const result = await quoteItemOnDemand(item, { tier: 'balanced' });
   expect(result.quote.productUrl).toBe(hotel);

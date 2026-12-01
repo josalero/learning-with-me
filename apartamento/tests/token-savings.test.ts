@@ -1,18 +1,21 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { buildNatarundiProject } from '../src/domain/natarundi-catalog.js';
-import { fetchJsonLdOffers } from '../src/server/scrapers/fetchPage.js';
-import { clearVerificationCache, pricingRequest, verifyRequest } from '../src/server/agents/pricingRequest.js';
+import { fetchJsonLdOffers, fetchProductPage } from '../src/server/scrapers/fetchPage.js';
+import { clearVerificationCache, measureSpend, pricingRequest, reloadVerificationCache, verifyRequest } from '../src/server/agents/pricingRequest.js';
 import { guideRulesFor } from '../src/server/agents/guideClassification.js';
 import { quoteItemOnDemand } from '../src/server/services/quoteOnDemand.js';
 import { householdRules, originalGuide, type HouseholdRule } from '../src/shared/householdGuide.js';
-import type { CatalogItem, QuoteActivity } from '../src/shared/types.js';
+import type { CatalogItem, LineItemQuote } from '../src/shared/types.js';
 
-vi.mock('../src/server/scrapers/fetchPage.js', () => ({ fetchJsonLdOffers: vi.fn(), fetchProductReviews: vi.fn() }));
+vi.mock('../src/server/scrapers/fetchPage.js', () => ({ fetchJsonLdOffers: vi.fn(), fetchProductReviews: vi.fn(), fetchProductPage: vi.fn() }));
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.resetAllMocks(); clearVerificationCache(); });
 
-type ModelRequest = { model: string; tools?: unknown[]; messages: { content: string }[] };
-type ModelQuery = { reglas?: HouseholdRule[]; ficha?: string; sitio?: string };
+type ModelRequest = { model: string; tools?: { parameters: { allowed_domains?: string[] } }[]; messages: { content: string }[] };
+type ModelQuery = { reglas?: HouseholdRule[]; ficha?: string; sitios?: string[]; fichas?: { indice: number; ficha: string }[] };
 
 function reply(content: unknown) {
   return Response.json({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) } }] });
@@ -107,49 +110,153 @@ it('checks requirements and the guide tier of a personalized item in a single mo
   } });
 });
 
-it('stops starting new store searches once three verified prices are available', async () => {
-  online();
-  const stores = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((id) => ({ name: 'Tienda ' + id, websiteUrl: `https://${id}.example.cr/` }));
-  const searched: string[] = [];
+function magentoPage(products: { name: string; key: string; price: number; description?: string; stock?: string }[]) {
+  return { url: 'https://aliss.cr/graphql', html: JSON.stringify({ data: { products: { items: products.map((product) => ({
+    name: product.name, url_key: product.key, stock_status: product.stock ?? 'IN_STOCK',
+    description: { html: `<p>${product.description ?? ''}</p>` }, short_description: null,
+    price_range: { minimum_price: { final_price: { value: product.price, currency: 'CRC' } } },
+  })) } } }) };
+}
+
+/** Routes model requests: web searches are recorded and answered with `links`, verifications answer from the guide rules. */
+function verificationReply(query: ModelQuery) {
+  const sheets = query.fichas?.map((sheet) => ({ indice: sheet.indice, evaluaciones: evaluationsFor({ ...query, ficha: sheet.ficha }) }));
+  return reply(sheets ? { fichas: sheets } : { evaluaciones: evaluationsFor(query) });
+}
+
+function modelStub(links: string[] = []) {
+  const searches: string[][] = [];
   vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
     const { request, query } = parse(options);
-    if (!request.tools) return reply({ evaluaciones: evaluationsFor(query) });
-    searched.push(query.sitio!);
-    return reply(new URL('producto', query.sitio).href);
+    if (!request.tools) return verificationReply(query);
+    searches.push(request.tools[0]!.parameters.allowed_domains ?? []);
+    return reply(links.join('\n'));
   }));
-  vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl, title: 'Microondas',
-    attributes: [microwaveRule.balanced], priceCrc: 40_000, availability: 'InStock' }]);
-  const activity: QuoteActivity[] = [];
+  return searches;
+}
 
-  const result = await quoteItemOnDemand(microwave(), { stores, tier: 'balanced', onActivity: (event) => activity.push(event) });
+it('skips the web search when the store catalogs already give three verified prices', async () => {
+  online();
+  const searches = modelStub();
+  vi.mocked(fetchProductPage).mockResolvedValue(magentoPage([
+    { name: 'Esterilizador de microondas para biberones', key: 'esterilizador-1', price: 9_000, description: microwaveRule.balanced },
+    ...[1, 2, 3].map((n) => ({ name: `Microondas ${20 + n} L`, key: `microondas-${n}`, price: 40_000 + n, description: microwaveRule.balanced })),
+  ]));
+  const stores = [{ name: 'Aliss', websiteUrl: 'https://aliss.cr/' }, { name: 'Tienda X', websiteUrl: 'https://x.example.cr/' }];
 
-  // Three searches run in parallel, so two more stores start before the first three prices are confirmed.
-  expect(searched.sort()).toEqual(['a', 'b', 'c', 'd', 'e'].map((id) => `https://${id}.example.cr/`));
-  expect([result.quote, ...result.alternatives!].map(({ storeName }) => storeName).sort())
-    .toEqual(['Tienda a', 'Tienda b', 'Tienda c', 'Tienda d', 'Tienda e']);
-  expect(activity.map(({ detail }) => detail)).toContain('5 precios verificados · se omitieron 3 tiendas restantes.');
+  const result = await quoteItemOnDemand(microwave(), { stores, tier: 'balanced' });
+
+  expect(searches).toEqual([]);
+  expect(decodeURIComponent(vi.mocked(fetchProductPage).mock.calls[0]![0])).toContain('products(search: "microondas"');
+  expect([result.quote, ...result.alternatives!].map(({ storeName, productUrl, priceCrc }) => ({ storeName, productUrl, priceCrc }))).toEqual([
+    { storeName: 'Aliss', productUrl: 'https://aliss.cr/microondas-1', priceCrc: 40_001 },
+    { storeName: 'Aliss', productUrl: 'https://aliss.cr/microondas-2', priceCrc: 40_002 },
+    { storeName: 'Aliss', productUrl: 'https://aliss.cr/microondas-3', priceCrc: 40_003 },
+  ]);
 });
 
-it('skips specialist stores that do not sell the item category and searches every store for custom items', async () => {
+it('covers stores without a readable catalog, and catalogs that fail, with a single web search', async () => {
   online();
+  const searches = modelStub();
+  vi.mocked(fetchProductPage).mockRejectedValue(new Error('HTTP 403'));
+  const stores = [{ name: 'Aliss', websiteUrl: 'https://aliss.cr/' }, { name: 'Tienda X', websiteUrl: 'https://www.x.example.cr/' }];
+
+  await expect(quoteItemOnDemand(microwave(), { stores, tier: 'balanced' })).rejects.toThrow('Consultas realizadas: 2. Consultas que fallaron: 1.');
+  expect(searches).toEqual([['aliss.cr', 'x.example.cr']]);
+});
+
+it('leaves specialist stores that do not sell the item category out of the search and keeps every store for custom items', async () => {
+  online();
+  const searches = modelStub();
   const stores = [
     { name: 'Glassmar', websiteUrl: 'https://glassmarcr.com/' },
     { name: 'Fantini', websiteUrl: 'https://fantini.cr/es-cr' },
-    { name: 'Monge', websiteUrl: 'https://www.tiendamonge.com/' },
+    { name: 'Tienda general', websiteUrl: 'https://tienda.example.cr/' },
   ];
-  const searched: string[] = [];
-  vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
-    searched.push(parse(options).query.sitio!);
-    return reply('');
-  }));
   const custom: CatalogItem = { ...microwave(), id: 'custom', category: 'equipamiento' };
 
   await expect(quoteItemOnDemand(microwave(), { stores })).rejects.toThrow('Consultas realizadas: 1.');
-  expect(searched).toEqual(['https://www.tiendamonge.com/']);
+  await expect(quoteItemOnDemand(custom, { stores })).rejects.toThrow('Consultas realizadas: 1.');
 
-  searched.length = 0;
-  await expect(quoteItemOnDemand(custom, { stores })).rejects.toThrow('Consultas realizadas: 3.');
-  expect(searched.sort()).toEqual(['https://fantini.cr/es-cr', 'https://glassmarcr.com/', 'https://www.tiendamonge.com/']);
+  expect(searches).toEqual([['tienda.example.cr'], ['glassmarcr.com', 'fantini.cr', 'tienda.example.cr']]);
+});
+
+it('updates a saved product link without a web search, keeps its saved reviews, and searches only when asked', async () => {
+  online();
+  modelStub(['https://tienda.example.cr/microondas-nuevo']);
+  const saved = 'https://tienda.example.cr/microondas';
+  const review = { rating: 4.6, count: 40, sourceUrl: 'https://reviews.example.cr/microondas' };
+  const quote: LineItemQuote = { id: 'saved', storeName: 'Tienda', storeUrl: 'https://tienda.example.cr/', productUrl: saved, title: 'Microondas',
+    priceCrc: 45_000, source: 'store_direct', basis: 'published', availability: 'in_stock', capturedAt: '2026-11-30T12:00:00Z', review, tier: 'balanced' };
+  const item = { ...microwave(), quotes: [quote] };
+  const stores = [{ name: 'Tienda', websiteUrl: 'https://tienda.example.cr/' }];
+  vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl, title: 'Microondas',
+    attributes: [microwaveRule.balanced], priceCrc: productUrl === saved ? 43_000 : 39_000, availability: 'InStock' }]);
+
+  const update = await measureSpend(() => quoteItemOnDemand(item, { stores, tier: 'balanced' }));
+  const discovery = await measureSpend(() => quoteItemOnDemand(item, { stores, tier: 'balanced', discover: true }));
+
+  expect(update.spend).toMatchObject({ search: 0, verify: 1 });
+  expect(update.result.quote).toMatchObject({ productUrl: saved, priceCrc: 43_000, review });
+  expect(discovery.spend).toMatchObject({ search: 1 });
+  expect([discovery.result.quote, ...discovery.result.alternatives!].map(({ productUrl }) => productUrl).sort())
+    .toEqual([saved, 'https://tienda.example.cr/microondas-nuevo']);
+});
+
+it('keeps the review published on the product page and does not search the web for more reviews', async () => {
+  online();
+  const stores = [{ name: 'Tienda', websiteUrl: 'https://tienda.example.cr/' }];
+  const review = { rating: 4.7, count: 12, sourceUrl: 'https://tienda.example.cr/mw1111' };
+  vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl, title: 'Microondas', modelIds: [productUrl.slice(-6).toUpperCase()],
+    attributes: [microwaveRule.balanced], priceCrc: 40_000, availability: 'InStock', review: productUrl.endsWith('1111') ? review : undefined }]);
+
+  modelStub(['https://tienda.example.cr/mw1111']);
+  const single = await measureSpend(() => quoteItemOnDemand(microwave(), { stores, tier: 'balanced' }));
+  modelStub(['https://tienda.example.cr/mw1111', 'https://tienda.example.cr/mw2222']);
+  const pair = await measureSpend(() => quoteItemOnDemand(microwave(), { stores, tier: 'balanced' }));
+
+  expect(single.spend.search).toBe(1);
+  expect(single.result.quote.review).toEqual(review);
+  expect(pair.spend.search).toBe(1);
+});
+
+it('classifies the first three candidates from several stores in one call and does not read the rest', async () => {
+  online();
+  modelStub();
+  vi.mocked(fetchProductPage).mockImplementation(async (url) => {
+    if (url.includes('aliss.cr')) return magentoPage([1, 2, 3, 4].map((n) => ({ name: `Microondas ${n}0 litros`, key: `microondas-${n}`, price: 40_000 + n, description: microwaveRule.balanced })));
+    return { url, html: JSON.stringify({ resources: { results: { products: [1, 2, 3].map((n) => (
+      { title: `Microondas ${n}`, url: `/es-cr/products/epa-${n}`, body: microwaveRule.balanced, price: String(60_000 + n), available: true })) } } }) };
+  });
+  vi.mocked(fetchJsonLdOffers).mockImplementation(async (productUrl) => [{ productUrl, title: 'Microondas 20 litros',
+    attributes: [microwaveRule.balanced], priceCrc: 70_000, availability: 'InStock' }]);
+  const stores = [
+    { name: 'Aliss', websiteUrl: 'https://aliss.cr/' },
+    { name: 'EPA', websiteUrl: 'https://cr.epaenlinea.com/es-cr', probeKind: 'shopify' },
+  ];
+
+  const result = await quoteItemOnDemand(microwave(), { stores, tier: 'balanced' });
+
+  expect(vi.mocked(fetchJsonLdOffers).mock.calls.map(([url]) => url)).toEqual(['https://cr.epaenlinea.com/es-cr/products/epa-2']);
+  expect([result.quote, ...result.alternatives!]).toHaveLength(3);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('reloads a verified answer from disk after the memory cache is cleared', async () => {
+  online();
+  const directory = mkdtempSync(join(tmpdir(), 'verify-cache-'));
+  vi.stubEnv('VERIFICATION_CACHE_FILE', join(directory, 'cache.json'));
+  const model = vi.fn(async () => reply({ familias: ['Microondas'] }));
+  vi.stubGlobal('fetch', model);
+  const schema = z.object({ familias: z.array(z.string()) });
+
+  try {
+    expect(await verifyRequest('instrucciones', { articulo: 'Microondas' }, schema)).toEqual({ familias: ['Microondas'] });
+    clearVerificationCache();
+    reloadVerificationCache();
+    expect(await verifyRequest('instrucciones', { articulo: 'Microondas' }, schema)).toEqual({ familias: ['Microondas'] });
+    expect(model).toHaveBeenCalledOnce();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
 it('identifies the guide family of itemized and catalog names without asking the model', async () => {

@@ -26,9 +26,13 @@ services:
       HOST: 0.0.0.0
       PORT: '8080'
       DATABASE_URL: postgresql://app:app@db:5432/natarundi
+      VERIFICATION_CACHE_FILE: /app/data/verification-cache.json
+    volumes:
+      - natarundi_verify_cache:/app/data
     depends_on:
       db:
         condition: service_healthy
 
 volumes:
   natarundi_pg:
+  natarundi_verify_cache:

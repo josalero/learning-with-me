@@ -11,20 +11,25 @@ import { ENOUGH_VERIFIED_OFFERS, QUOTE_CONCURRENCY, type BudgetQuote, type Budge
 import { offlineReason } from '../agents/modelRouter.js';
 import { guideRulesFor } from '../agents/guideClassification.js';
 import { originalGuide, type HouseholdGuide, type householdRules } from '../../shared/householdGuide.js';
-import { assessOffer, findProductPages } from '../agents/pricingAgent.js';
+import { assessOffers, findProductPages } from '../agents/pricingAgent.js';
 import { fetchJsonLdOffers } from '../scrapers/fetchPage.js';
 import type { ParsedOffer } from '../scrapers/jsonld-offer.js';
 import { assertPublicHttpUrl, matchesStoreWebsite } from '../scrapers/ssrf-guard.js';
 import { HOME_STORES, SEED_STORES, storeSellsCategory } from '../scrapers/stores-seed.js';
+import { catalogCandidate, coveredByComparator, orderForTier, readStoreCatalogProduct, searchStoreCatalog, type CatalogCandidate } from '../scrapers/storeCatalog.js';
 import { rankReviewedProducts, type PricedProduct } from './reviewRanking.js';
 
 export type QuoteMode = 'url' | 'agent';
 export type QuoteItemResult = { quote: LineItemQuote; mode: QuoteMode; alternatives?: LineItemQuote[] };
-type QuoteStore = Pick<StoreRef, 'name' | 'websiteUrl'>;
+type QuoteStore = Pick<StoreRef, 'name' | 'websiteUrl'> & Partial<Pick<StoreRef, 'probeKind'>>;
+
+const CATALOG_ATTEMPTS_PER_STORE = 6;
 
 type QuoteOptions = {
   guide?: HouseholdGuide;
   productUrl?: string;
+  /** Search the stores for new products even when a saved product link still has a valid price. */
+  discover?: boolean;
   tier?: BudgetTier;
   region?: FurnishingProject['region'];
   usdCrcRate?: number;
@@ -69,9 +74,13 @@ function offerToQuote(offer: ParsedOffer, usdCrcRate = 0): LineItemQuote | null 
   };
 }
 
-type MatchedProduct = PricedProduct & { preferences: number };
+type MatchedProduct = PricedProduct & { preferences: number; seller?: string };
 
-async function verifiedOffer(offer: ParsedOffer, item: CatalogItem, tier: BudgetTier, reasons: Set<string>, rules: typeof householdRules, guide: HouseholdGuide, usdCrcRate?: number): Promise<MatchedProduct | undefined> {
+function storeLabel(storeName: string, seller?: string) {
+  return seller ? seller + ' vía ' + storeName : storeName;
+}
+
+function pricedOffer(offer: ParsedOffer, item: CatalogItem, tier: BudgetTier, usdCrcRate?: number) {
   for (const axis of ['w', 'h', 'd'] as const) {
     const maximum = item.dimsM?.[axis];
     const measurement = offer.dimensions?.[axis];
@@ -81,23 +90,39 @@ async function verifiedOffer(offer: ParsedOffer, item: CatalogItem, tier: Budget
   if (isPurchaseSet(item) && !/\b(juego|set|kit|pack|paquete|combo|vajilla|bateria|piezas|pzas|pzs|pcs)\b/.test(normalizeSearch(offer.title))) return;
   const quote = offerToQuote(offer, usdCrcRate);
   if (!quote || quote.availability === 'out_of_stock') return;
-  const assessment = await assessOffer(item, tier, offer, rules, guide);
-  if ('reason' in assessment) {
-    reasons.add(assessment.reason);
-    return;
-  }
-  quote.classification = assessment.classification;
-  return { quote, modelIds: offer.modelIds ?? [], preferences: assessment.preferences };
+  return quote;
+}
+
+/** Classifies a group of offers in one batch and keeps those that fit the tier. */
+async function matchOffers(offers: ParsedOffer[], item: CatalogItem, tier: BudgetTier, reasons: Set<string>, rules: typeof householdRules, guide: HouseholdGuide, usdCrcRate?: number) {
+  const priced = offers.flatMap((offer) => {
+    const quote = pricedOffer(offer, item, tier, usdCrcRate);
+    return quote ? [{ offer, quote }] : [];
+  });
+  const assessments = await assessOffers(item, tier, priced.map(({ offer }) => offer), rules, guide);
+  const matched: MatchedProduct[] = [];
+  assessments.forEach((assessment, index) => {
+    if ('reason' in assessment) { reasons.add(assessment.reason); return; }
+    const { offer, quote } = priced[index]!;
+    quote.classification = assessment.classification;
+    quote.storeName = storeLabel(quote.storeName, offer.seller);
+    matched.push({ quote, modelIds: offer.modelIds ?? [], preferences: assessment.preferences, seller: offer.seller });
+  });
+  return matched;
+}
+
+async function readPageOffers(url: string, item: CatalogItem, website?: URL) {
+  const address = assertPublicHttpUrl(url);
+  return address.origin === 'https://cr.siman.com' && (!website || matchesStoreWebsite(address, website))
+    ? await findSimanOffers(item, new URL(address.origin), address)
+    : await readStoreCatalogProduct(address) ?? await fetchJsonLdOffers(address.href, website);
 }
 
 async function quoteFromPage(url: string, item: CatalogItem, tier: BudgetTier, reasons: Set<string>, rules: typeof householdRules, guide: HouseholdGuide, usdCrcRate?: number, website?: URL) {
-  const address = assertPublicHttpUrl(url);
-  const offers = address.origin === 'https://cr.siman.com' && (!website || matchesStoreWebsite(address, website))
-    ? await findSimanOffers(item, new URL(address.origin), address)
-    : await fetchJsonLdOffers(address.href, website);
-  for (const offer of offers) {
-    const product = await verifiedOffer(offer, item, tier, reasons, rules, guide, usdCrcRate);
-    if (product) return product;
+  const offers = await readPageOffers(url, item, website);
+  for (let index = 0; index < offers.length; index += ENOUGH_VERIFIED_OFFERS) {
+    const matched = await matchOffers(offers.slice(index, index + ENOUGH_VERIFIED_OFFERS), item, tier, reasons, rules, guide, usdCrcRate);
+    if (matched.length) return matched[0];
   }
 }
 
@@ -112,17 +137,25 @@ function publicUrl(raw: string) {
 
 type SearchCounts = { queries: number; errors: number; pages: number; unreadable: number; reasons: Set<string>; rules: typeof householdRules; guide: HouseholdGuide };
 
-async function verifyCandidates(candidates: string[], item: CatalogItem, counts: SearchCounts, tier: BudgetTier, usdCrcRate?: number, website?: URL) {
-  const results = await Promise.all([...new Set(candidates)].map(async (candidate) => {
+async function verifyCandidates(candidates: string[], item: CatalogItem, counts: SearchCounts, tier: BudgetTier, usdCrcRate?: number, websites?: URL[], limit = Number.POSITIVE_INFINITY) {
+  const ready: ParsedOffer[] = [];
+  for (const candidate of [...new Set(candidates)]) {
+    if (ready.length >= limit) break;
     const url = publicUrl(candidate);
-    if (!url || !productPageUrl(url.href) || url.protocol !== 'https:' || (website && !matchesStoreWebsite(url, website))) return;
+    if (!url) continue;
+    const website = websites?.find((site) => matchesStoreWebsite(url, site));
+    if (!productPageUrl(url.href) || url.protocol !== 'https:' || (websites && !website)) continue;
     counts.pages++;
     try {
-      const product = await quoteFromPage(url.href, item, tier, counts.reasons, counts.rules, counts.guide, usdCrcRate, website);
-      if (product && product.quote.availability !== 'out_of_stock') return product;
+      const offers = await readPageOffers(url.href, item, website);
+      ready.push(...offers.flatMap((offer) => pricedOffer(offer, item, tier, usdCrcRate) ? [offer] : []).slice(0, limit - ready.length));
     } catch { counts.unreadable++; }
-  }));
-  return results.filter((p): p is MatchedProduct => !!p);
+  }
+  const matched: MatchedProduct[] = [];
+  for (let index = 0; index < ready.length && matched.length < limit; index += ENOUGH_VERIFIED_OFFERS) {
+    matched.push(...await matchOffers(ready.slice(index, index + ENOUGH_VERIFIED_OFFERS), item, tier, counts.reasons, counts.rules, counts.guide, usdCrcRate));
+  }
+  return matched.slice(0, limit);
 }
 
 export class UnselectedQuote extends Error {
@@ -163,56 +196,76 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
   const registered = options.stores ?? [];
   const stores = registered.filter((store) => storeSellsCategory(store.websiteUrl, item.category));
   const products: MatchedProduct[] = [];
-  let checked = 0;
-  async function discover(website?: URL) {
-    if (offline) return [];
-    counts.queries++;
-    try {
-      return await findProductPages(item, options.region, website, tier, rules, guide.general);
-    }
-    catch { counts.errors++; return []; }
+
+  // Re-reading saved product pages costs no web search, so an update only searches when none of them still qualifies.
+  if (known.length) {
+    report('verifying', 'Revisando los enlaces de producto guardados.');
+    products.push(...await verifyCandidates(known, item, counts, tier, options.usdCrcRate));
   }
-  report(offline ? 'verifying' : 'searching', offline ? 'Comprobando las fuentes directas disponibles.' : 'Buscando fichas de producto en las tiendas.');
-  const jobs = stores.values();
-  const covered = new Set<string>();
-  async function worker() {
-    for (const store of jobs) {
-      if (products.length >= ENOUGH_VERIFIED_OFFERS) return;
+  const searched = !!options.discover || !products.length;
+  if (searched) {
+    report(offline ? 'verifying' : 'searching', offline ? 'Comprobando las fuentes directas disponibles.' : 'Buscando fichas de producto en las tiendas.');
+    type CatalogLookup = { missing: URL } | { website: URL; fitting: CatalogCandidate[] };
+    const lookedUp: (CatalogLookup | undefined)[] = await Promise.all(stores.map(async (store): Promise<CatalogLookup | undefined> => {
       const website = publicUrl(store.websiteUrl);
-      let found: MatchedProduct[] = [];
-      if (website) {
-        const saved = known.filter((raw) => { const url = publicUrl(raw); return url && matchesStoreWebsite(url, website); });
-        saved.forEach((raw) => covered.add(raw));
-        const links = await discover(website);
-        found = await verifyCandidates([...links, ...saved], item, counts, tier, options.usdCrcRate, website);
-        if (website.origin === 'https://cr.siman.com' && tier === DEFAULT_BUDGET_TIER && simanTerm(item)) {
-          counts.queries++;
-          try {
-            const published = await findSimanOffers(item, website);
-            for (const offer of published) {
-              const product = await verifiedOffer(offer, item, tier, reasons, rules, guide, options.usdCrcRate);
-              if (product) found.push(product);
-            }
-          } catch { counts.errors++; }
-        }
-        for (const p of found) products.push({ ...p, quote: { ...p.quote, storeName: store.name, storeUrl: website.href } });
+      if (!website) return;
+      let candidates: CatalogCandidate[] | undefined;
+      try {
+        candidates = website.origin === 'https://cr.siman.com' && tier === DEFAULT_BUDGET_TIER && simanTerm(item)
+          ? (await findSimanOffers(item, website)).map(catalogCandidate) : await searchStoreCatalog(item, website, store.probeKind);
+        if (candidates) counts.queries++;
+      } catch {
+        counts.queries++;
+        counts.errors++;
       }
-      checked++;
-      report(offline ? 'verifying' : 'searching', checked + '/' + stores.length + ' tiendas revisadas · ' + store.name
-        + (found.length ? ' · Precio verificado' : ' · Sin oferta utilizable'));
+      if (!candidates) return { missing: website };
+      return { website, fitting: orderForTier(candidates.filter(({ title, description }) => matchesPurchase(item, title, description, tier)), tier).slice(0, CATALOG_ATTEMPTS_PER_STORE) };
+    }));
+    const groups = lookedUp.flatMap((result) => result && 'fitting' in result ? [result] : []);
+    const queue: { website: URL; candidate: CatalogCandidate }[] = [];
+    for (let index = 0; index < CATALOG_ATTEMPTS_PER_STORE; index++) {
+      for (const group of groups) {
+        const candidate = group.fitting[index];
+        if (candidate) queue.push({ website: group.website, candidate });
+      }
+    }
+    // One batch covers up to three candidates, taken round-robin across stores, and stops once three prices fit the tier.
+    while (queue.length && products.length < ENOUGH_VERIFIED_OFFERS) {
+      const wave = queue.splice(0, ENOUGH_VERIFIED_OFFERS - products.length);
+      const offers: ParsedOffer[] = [];
+      for (const { candidate, website } of wave) {
+        if (candidate.offer) { offers.push(candidate.offer); continue; }
+        counts.pages++;
+        const pageOffers = await readPageOffers(candidate.productUrl, item, website).catch(() => { counts.unreadable++; return []; });
+        const offer = pageOffers.find((entry) => pricedOffer(entry, item, tier, options.usdCrcRate));
+        if (offer) offers.push(offer);
+      }
+      products.push(...await matchOffers(offers, item, tier, reasons, rules, guide, options.usdCrcRate));
+    }
+    const registeredSites = registered.flatMap((store) => publicUrl(store.websiteUrl) ?? []);
+    const searchable = lookedUp.flatMap((result) => result && 'missing' in result ? [result.missing] : [])
+      .filter((website) => !coveredByComparator(website, registeredSites));
+    // One web search covers every store without a readable catalog, and only runs when the catalogs fell short.
+    if (!offline && products.length < ENOUGH_VERIFIED_OFFERS && (searchable.length || !registered.length)) {
+      counts.queries++;
+      const links = await findProductPages(item, options.region, searchable, tier, rules, guide.general)
+        .catch(() => { counts.errors++; return []; });
+      products.push(...await verifyCandidates(links, item, counts, tier, options.usdCrcRate, registered.length ? searchable : undefined,
+        ENOUGH_VERIFIED_OFFERS - products.length));
     }
   }
-  await Promise.all(Array.from({ length: Math.min(QUOTE_CONCURRENCY, stores.length) }, worker));
-  if (checked < stores.length) {
-    report('verifying', products.length + ' precios verificados · se omitieron ' + (stores.length - checked) + ' tiendas restantes.');
+  const savedReviews = new Map([...current, ...(item.lastSearch?.[tier]?.offers ?? [])].flatMap((quote) => quote.review ? [[quote.productUrl, quote.review] as const] : []));
+  for (const product of products) {
+    const url = new URL(product.quote.productUrl);
+    const store = registered.find((entry) => { const website = publicUrl(entry.websiteUrl); return website && matchesStoreWebsite(url, website); });
+    if (store) product.quote = { ...product.quote, storeName: storeLabel(store.name, product.seller), storeUrl: publicUrl(store.websiteUrl)!.href };
+    product.quote.review ??= savedReviews.get(product.quote.productUrl);
   }
-  const remaining = known.filter((url) => !covered.has(url));
-  if (!registered.length) remaining.push(...await discover());
-  products.push(...await verifyCandidates(remaining, item, counts, tier, options.usdCrcRate));
   const eligible = products.filter((p) => productProvenance(p.quote.title, p.quote.brand) !== 'replica');
   const bestFit = Math.max(0, ...eligible.map((product) => product.preferences));
-  const result = await rankReviewedProducts(eligible.filter((product) => product.preferences === bestFit),
-    () => report('verifying', 'Comparando precio y reseñas del modelo exacto.'), !offline);
+  const finalists = eligible.filter((product) => product.preferences === bestFit);
+  // Reviews come from the product pages already read. A separate web search for reviews is not worth its cost.
+  const result = await rankReviewedProducts(finalists, () => report('verifying', 'Comparando precio y reseñas del modelo exacto.'), false);
   const alternatives = result.alternatives.map((entry) => ({ ...entry, tier }));
   if (result.recommendation) return { quote: { ...result.recommendation, tier }, alternatives, mode: 'agent' };
 

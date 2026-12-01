@@ -107,6 +107,7 @@ const quoteItemSchema = z.object({
   productUrl: z.string().url().optional(),
   allowEstimate: z.boolean().optional(),
   tier: z.enum(BUDGET_TIERS).optional(),
+  discover: z.boolean().optional(),
 });
 const budgetTiersSchema = z.object({
   tiers: z.array(z.enum(BUDGET_TIERS)).min(1).max(BUDGET_TIERS.length)
@@ -510,6 +511,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
         result = await quoteItemOnDemand(item, {
           guide: await loadGuide(db, user.workspaceId),
           productUrl: parsed.data.productUrl,
+          discover: parsed.data.discover,
           region: project.region,
           usdCrcRate: project.usdCrcRate,
           tier,

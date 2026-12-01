@@ -39,6 +39,9 @@ services:
       OPENROUTER_MODEL_BALANCED: ${OPENROUTER_MODEL_BALANCED:-}
       OPENROUTER_MODEL_FRONTIER: ${OPENROUTER_MODEL_FRONTIER:-}
       OPENROUTER_MODEL_VERIFY: ${OPENROUTER_MODEL_VERIFY:-}
+      VERIFICATION_CACHE_FILE: /app/data/verification-cache.json
+    volumes:
+      - natarundi_verify_cache:/app/data
     networks:
       - internal
       - dokploy-network
@@ -69,3 +72,4 @@ networks:
 
 volumes:
   natarundi_pg_data:
+  natarundi_verify_cache:

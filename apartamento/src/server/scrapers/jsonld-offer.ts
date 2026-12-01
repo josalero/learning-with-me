@@ -11,10 +11,19 @@ export type ParsedOffer = {
   currency?: string;
   availability?: string;
   productUrl: string;
+  /** The store that sells the offer when a price comparator publishes it. */
+  seller?: string;
   review?: ProductReview;
   modelIds?: string[];
   dimensions?: CatalogItem['dimsM'];
 };
+
+// Price comparators publish one offer per store for the same product; their offer links lead to the store or a redirect.
+const COMPARATOR_HOSTS = new Set(['misterprecios.com', 'ahorraya.app']);
+
+export function isComparatorPage(url: URL) {
+  return COMPARATOR_HOSTS.has(url.hostname.toLowerCase().replace(/^www\./, ''));
+}
 
 type ProductDetails = Pick<ParsedOffer, 'title' | 'brand' | 'description' | 'attributes' | 'productUrl' | 'review' | 'modelIds' | 'dimensions'>;
 const lengthUnits: Record<string, number> = { mtr: 1, m: 1, cmt: .01, cm: .01, mmt: .001, mm: .001, inh: .0254, in: .0254 };
@@ -28,9 +37,14 @@ function metres(measure: unknown) {
   return Number.isFinite(result) && result > 0 ? result : undefined;
 }
 
-function readOffers(node: unknown, acc: ParsedOffer[], product: ProductDetails): void {
+function sellerName(seller: unknown) {
+  const name = seller && typeof seller === 'object' ? (seller as { name?: unknown }).name : undefined;
+  return typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : undefined;
+}
+
+function readOffers(node: unknown, acc: ParsedOffer[], product: ProductDetails, comparator = false): void {
   if (Array.isArray(node)) {
-    node.forEach((value) => readOffers(value, acc, product));
+    node.forEach((value) => readOffers(value, acc, product, comparator));
     return;
   }
   if (!node || typeof node !== 'object') return;
@@ -38,11 +52,13 @@ function readOffers(node: unknown, acc: ParsedOffer[], product: ProductDetails):
   if (rec['@type'] === 'AggregateOffer' || rec['@type'] === 'Offer') {
     const aggregate = rec['@type'] === 'AggregateOffer';
     if (aggregate && (rec.offers || (rec.highPrice !== undefined && Number(rec.highPrice) !== Number(rec.lowPrice)))) {
-      readOffers(rec.offers, acc, product);
+      readOffers(rec.offers, acc, product, comparator);
       return;
     }
     let productUrl = product.productUrl;
-    if (typeof rec.url === 'string') {
+    const seller = comparator && !aggregate ? sellerName(rec.seller) : undefined;
+    if (comparator && !seller) return;
+    if (typeof rec.url === 'string' && !comparator) {
       const offered = new URL(rec.url, productUrl);
       const current = new URL(productUrl);
       if (offered.origin !== current.origin || offered.pathname.replace(/\/$/, '') !== current.pathname.replace(/\/$/, '')) return;
@@ -54,7 +70,7 @@ function readOffers(node: unknown, acc: ParsedOffer[], product: ProductDetails):
     const num = typeof low === 'string' ? Number(low) : typeof low === 'number' ? low : undefined;
     if (num && Number.isFinite(num)) {
       acc.push({
-        ...product, productUrl,
+        ...product, productUrl, ...(seller ? { seller } : {}),
         priceCrc: currency === 'CRC' ? num : undefined,
         priceUsd: currency === 'USD' ? num : undefined,
         currency,
@@ -142,7 +158,14 @@ export function parseProductReviews(html: string, pageUrl: string) {
 export function parseJsonLdOffers(html: string, pageUrl: string): ParsedOffer[] {
   const $ = cheerio.load(html);
   const offers: ParsedOffer[] = [];
-  for (const product of readProducts($, pageUrl)) readOffers(product.offers, offers, product.details);
+  const comparator = isComparatorPage(new URL(pageUrl));
+  for (const product of readProducts($, pageUrl)) readOffers(product.offers, offers, product.details, comparator);
+  if (comparator) {
+    // Every store sells the same model, so the cheapest store with stock is the one worth quoting.
+    const inStock = (offer: ParsedOffer) => offer.availability?.toLowerCase().endsWith('/instock') ? 0 : 1;
+    return offers.filter((offer) => offer.priceCrc !== undefined)
+      .sort((a, b) => inStock(a) - inStock(b) || a.priceCrc! - b.priceCrc!);
+  }
   if (offers.length && new URL(pageUrl).hostname === 'cr.epaenlinea.com') {
     // EPA's structured price excludes tax; the product page displays the total in colones.
     const displayedPrice = $('main [data-epa-price-type].tax-inclusive-price').first().text().trim();

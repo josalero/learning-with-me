@@ -606,7 +606,7 @@ export function QuoteDialog({ projectId, item, tier, onSearch, onDismiss, onSucc
     try {
       const result = await streamPost<QuoteActivity, { project: FurnishingProject; mode: 'url' | 'agent' | 'catalog' | 'estimate' }>(
         `/api/projects/${projectId}/items/${item.id}/quote`,
-        productUrl ? { productUrl, tier } : { tier },
+        productUrl ? { productUrl, tier } : { tier, discover: true },
         (event) => { onSearch(event); setActivity(event); },
       );
       const modeLabel = { url: 'Precio verificado', agent: 'Precio verificado por el agente', catalog: 'Precio de catálogo guardado', estimate: 'Estimación guardada' };
