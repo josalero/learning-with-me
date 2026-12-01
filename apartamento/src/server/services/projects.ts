@@ -1,7 +1,8 @@
 import { and, eq } from 'drizzle-orm';
 import type { FurnishingProject } from '../../shared/types.js';
 import { originalGuide, type HouseholdGuide } from '../../shared/householdGuide.js';
-import { quoteTier } from '../../shared/budgetProfiles.js';
+import { quoteTier, tierAtMost } from '../../shared/budgetProfiles.js';
+import type { LineItemQuote } from '../../shared/types.js';
 import { getDb } from '../db/client.js';
 import { projects, workspaces } from '../db/schema.js';
 
@@ -10,6 +11,17 @@ import { loadGuide } from './householdGuide.js';
 type Db = ReturnType<typeof getDb>;
 type ProjectConnection = Pick<Db, 'select' | 'update'>;
 
+function storedGradeFits(quote: LineItemQuote, guide: HouseholdGuide) {
+  const classification = quote.classification;
+  const requested = quoteTier(quote);
+  if (!classification?.findings.length || classification.generalRevision !== (guide.general.revision ?? 0) || !tierAtMost(classification.tier, requested)) return false;
+  return classification.findings.every((entry) => {
+    const current = guide.rules.find((rule) => rule.family === entry.family);
+    const proven = (['economy', 'balanced', 'premium'] as const).find((level) => current?.[level] === entry.rule);
+    return !!current && (current.revision ?? 0) === entry.revision && proven !== undefined && tierAtMost(proven, requested);
+  });
+}
+
 export function projectFromRow(row: typeof projects.$inferSelect, guide: HouseholdGuide = originalGuide): FurnishingProject {
   const project = row.payload as FurnishingProject;
   return {
@@ -17,11 +29,7 @@ export function projectFromRow(row: typeof projects.$inferSelect, guide: Househo
     guideVersion: guide.version,
     guideDefinitions: guide.general,
     items: project.items.map((item) => {
-      const legacy = item.quotes.filter((quote) => !quote.classification?.findings.length || quote.classification.generalRevision !== (guide.general.revision ?? 0) || quote.classification.tier !== quoteTier(quote)
-        || quote.classification.findings.some((entry) => {
-          const current = guide.rules.find((rule) => rule.family === entry.family);
-          return !current || (current.revision ?? 0) !== entry.revision || current[quoteTier(quote)] !== entry.rule;
-        }));
+      const legacy = item.quotes.filter((quote) => !storedGradeFits(quote, guide));
       if (!legacy.length) return item;
       return { ...item, quotes: item.quotes.filter((quote) => !legacy.includes(quote)), unclassifiedQuotes: [...(item.unclassifiedQuotes ?? []), ...legacy] };
     }),

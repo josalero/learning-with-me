@@ -38,6 +38,13 @@ export function quoteTier(quote: LineItemQuote): BudgetTier {
   return quote.tier ?? DEFAULT_BUDGET_TIER;
 }
 
+const tierRank = { economy: 0, balanced: 1, premium: 2 } as const;
+
+/** A sheet that proves this grade can fill the requested card or a stricter one. */
+export function tierAtMost(proven: BudgetTier, requested: BudgetTier) {
+  return tierRank[proven] <= tierRank[requested];
+}
+
 export function quotesForTier(item: CatalogItem, tier: BudgetTier) {
   return item.quotes.filter((quote) => quoteTier(quote) === tier);
 }

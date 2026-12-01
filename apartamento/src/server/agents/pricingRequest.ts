@@ -5,14 +5,45 @@ import { dirname, join } from 'node:path';
 import type { z } from 'zod';
 import { configuredModels } from './modelRouter.js';
 
-export type ModelSpend = { usd: number; search: number; verify: number };
+export type ModelSpend = { usd: number; search: number; verify: number; cache: number };
 const spendMeter = new AsyncLocalStorage<ModelSpend>();
+
+function blankSpend(): ModelSpend {
+  return { usd: 0, search: 0, verify: 0, cache: 0 };
+}
+
+/** One JSON line on stdout, beside the server log, so a quote's AI cost can be added up afterwards. */
+export function logAiSpend(fields: { kind: 'call' | 'item' | 'batch' } & Record<string, unknown>) {
+  console.info(JSON.stringify({ level: 30, time: Date.now(), msg: 'ai-spend', ...fields }));
+}
+
+function usd(amount: number) {
+  return Math.round(amount * 1e6) / 1e6;
+}
 
 /** Adds up the provider-reported cost of every pricing call made while `work` runs. */
 export async function measureSpend<T>(work: () => Promise<T>): Promise<{ result: T; spend: ModelSpend }> {
-  const spend: ModelSpend = { usd: 0, search: 0, verify: 0 };
+  const spend = blankSpend();
   const result = await spendMeter.run(spend, work);
   return { result, spend };
+}
+
+/** Runs one item quote, logs its provider-reported cost, and adds it to `total` when a batch is being counted. */
+export async function quoteWithSpendLog<T>(item: { itemId: string; tier: string }, work: () => Promise<T>, total?: ModelSpend): Promise<T> {
+  const spend = blankSpend();
+  const started = Date.now();
+  const finish = (outcome: 'priced' | 'failed') => {
+    if (total) { total.usd += spend.usd; total.search += spend.search; total.verify += spend.verify; total.cache += spend.cache; }
+    logAiSpend({ kind: 'item', itemId: item.itemId, tier: item.tier, outcome, ms: Date.now() - started, usd: usd(spend.usd), search: spend.search, verify: spend.verify, cache: spend.cache });
+  };
+  try {
+    const result = await spendMeter.run(spend, work);
+    finish('priced');
+    return result;
+  } catch (error) {
+    finish('failed');
+    throw error;
+  }
 }
 
 function pricingModel(mode: 'search' | 'verify') {
@@ -44,9 +75,18 @@ export async function pricingRequest(instructions: string, query: unknown, mode:
   });
   const spend = spendMeter.getStore();
   if (spend) spend[mode]++;
-  if (!response.ok) throw new Error('Pricing provider returned HTTP ' + response.status);
-  const data = await response.json() as { error?: unknown; usage?: { cost?: number }; choices?: { message?: { content?: string | null } }[] };
-  if (spend && typeof data.usage?.cost === 'number') spend.usd += data.usage.cost;
+  if (!response.ok) {
+    logAiSpend({ kind: 'call', mode, model: pricingModel(mode), usd: 0, failed: true, status: response.status });
+    throw new Error('Pricing provider returned HTTP ' + response.status);
+  }
+  const data = await response.json() as { error?: unknown; usage?: { cost?: number; prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: { content?: string | null } }[] };
+  const cost = typeof data.usage?.cost === 'number' ? data.usage.cost : 0;
+  if (spend) spend.usd += cost;
+  logAiSpend({
+    kind: 'call', mode, model: pricingModel(mode), usd: usd(cost),
+    ...(typeof data.usage?.prompt_tokens === 'number' ? { promptTokens: data.usage.prompt_tokens } : {}),
+    ...(typeof data.usage?.completion_tokens === 'number' ? { completionTokens: data.usage.completion_tokens } : {}),
+  });
   if (data.error || !data.choices?.[0]?.message) throw new Error('Pricing provider returned no search response');
   return data.choices[0].message.content ?? '';
 }
@@ -145,7 +185,11 @@ export function verifyRequest<T>(instructions: string, query: unknown, schema: z
   ensureLoaded();
   const key = verificationKey(instructions, query);
   const cached = verificationCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.value as Promise<T>;
+  if (cached && cached.expiresAt > Date.now()) {
+    const spend = spendMeter.getStore();
+    if (spend) spend.cache++;
+    return cached.value as Promise<T>;
+  }
   const value = pricingRequest(instructions, query, 'verify').then((raw) => schema.parse(JSON.parse(raw)));
   const entry: CacheEntry = { value, expiresAt: Date.now() + VERIFICATION_CACHE_TTL_MS };
   storeEntry(key, entry);

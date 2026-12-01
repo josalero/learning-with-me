@@ -16,6 +16,16 @@ function matchesItemName(item: CatalogItem, name: string) {
   return keywords.some(word => name.includes(word.replace(/s$/, '')));
 }
 
+/** A missing measurement is unknown, so only a published size larger than the niche rejects the offer. */
+export function publishedDimensionsFit(item: CatalogItem, dimensions?: CatalogItem['dimsM']) {
+  for (const axis of ['w', 'h', 'd'] as const) {
+    const maximum = item.dimsM?.[axis];
+    const measurement = dimensions?.[axis];
+    if (maximum !== undefined && measurement !== undefined && measurement - maximum > 1e-6) return false;
+  }
+  return true;
+}
+
 // Enforce the purchase unit and options in the original apartment brief on each refresh.
 export function matchesPurchase(item: CatalogItem, title: string, description = '', tier: BudgetTier = 'balanced') {
   const name = normalizeSearch(title);

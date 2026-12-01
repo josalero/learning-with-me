@@ -42,6 +42,7 @@ import {
   quoteProjectItems,
   replaceTierQuotes,
 } from '../services/quoteOnDemand.js';
+import { quoteWithSpendLog } from '../agents/pricingRequest.js';
 import { z } from 'zod';
 
 const loginSchema = z.object({
@@ -508,7 +509,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
     return respondWithProgress(request, reply, async (publish: (activity: QuoteActivity) => void) => {
       let result;
       try {
-        result = await quoteItemOnDemand(item, {
+        result = await quoteWithSpendLog({ itemId, tier }, async () => quoteItemOnDemand(item, {
           guide: await loadGuide(db, user.workspaceId),
           productUrl: parsed.data.productUrl,
           discover: parsed.data.discover,
@@ -517,7 +518,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
           tier,
           stores: parsed.data.productUrl ? undefined : await listWorkspaceStores(user.workspaceId),
           onActivity: publish,
-        });
+        }));
       } catch (error) {
         const detail = error instanceof Error ? error.message : 'No se pudo cotizar el artículo.';
         if (error instanceof UnselectedQuote) {

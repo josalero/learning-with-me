@@ -7,7 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { seedHouseholdGuide } from '../src/server/db/seedHouseholdGuide.js';
 import { getDb } from '../src/server/db/client.js';
 import { registerGuideRoutes } from '../src/server/services/householdGuide.js';
-import { classifyOffer, guideRulesFor } from '../src/server/agents/guideClassification.js';
+import { classificationFrom, classifyOffer, guideRulesFor } from '../src/server/agents/guideClassification.js';
 import { clearVerificationCache } from '../src/server/agents/pricingRequest.js';
 import { originalGuide } from '../src/shared/householdGuide.js';
 import { buildNatarundiProject } from '../src/domain/natarundi-catalog.js';
@@ -88,6 +88,19 @@ it('classifies from seller evidence alone and requires the highest proven grade 
   } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
 });
 
+it('accepts a lower proven grade on a stricter budget and still rejects a higher grade', () => {
+  const rule = originalGuide.rules[0]!;
+  const row = (level: 'economy' | 'premium', proof: string) => [{
+    familia: rule.family, premium: level === 'premium' ? [proof] : [], balanced: [], economy: level === 'economy' ? [proof] : [], pendiente: '', contradiccion: '',
+  }];
+  expect(classificationFrom(row('economy', rule.economy), rule.economy, [rule], 'premium', originalGuide)).toMatchObject({
+    classification: { tier: 'economy', findings: [{ rule: rule.economy, pending: expect.stringContaining('gama baja') }] },
+  });
+  expect(classificationFrom(row('premium', rule.premium), rule.premium, [rule], 'balanced', originalGuide)).toMatchObject({
+    reason: expect.stringContaining('acredita gama alta'),
+  });
+});
+
 it('keeps historical prices outside active budgets until checked with the applicable rule', () => {
   const project = buildNatarundiProject('w','p');
   const rule = originalGuide.rules[0]!;
@@ -98,4 +111,12 @@ it('keeps historical prices outside active budgets until checked with the applic
   expect(projectFromRow(row).items[0]).toMatchObject({ quotes: [classified], unclassifiedQuotes: [old] });
   const guide = { ...originalGuide, rules: [{ ...rule, revision: 1 }] };
   expect(projectFromRow(row, guide).items[0]).toMatchObject({ quotes: [], unclassifiedQuotes: [old, classified] });
+  const fallback = { id: 'fallback', tier: 'premium', classification: { version: '1.0', generalRevision: 0, tier: 'economy',
+    findings: [{ family: rule.family, rule: rule.economy, revision: 0 }] } };
+  const kept = { payload: { ...project, items: [{ ...project.items[0], quotes: [fallback] }] } } as typeof schema.projects.$inferSelect;
+  expect(projectFromRow(kept).items[0]?.quotes).toEqual([fallback]);
+  const overstated = { ...fallback, id: 'overstated', tier: 'economy', classification: { ...fallback.classification, tier: 'premium',
+    findings: [{ family: rule.family, rule: rule.premium, revision: 0 }] } };
+  const dropped = { payload: { ...project, items: [{ ...project.items[0], quotes: [overstated] }] } } as typeof schema.projects.$inferSelect;
+  expect(projectFromRow(dropped).items[0]).toMatchObject({ quotes: [], unclassifiedQuotes: [overstated] });
 });

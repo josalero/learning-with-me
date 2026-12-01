@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { productClass, productProvenance } from '../src/shared/brands.js';
-import { matchesPurchase } from '../src/domain/product-match.js';
+import { matchesPurchase, publishedDimensionsFit } from '../src/domain/product-match.js';
 import { buildNatarundiProject } from '../src/domain/natarundi-catalog.js';
 import type { LineItemQuote } from '../src/shared/types.js';
 
@@ -21,4 +21,12 @@ it('rejects a frame without its mattress and outdoor dining sets for the indoor 
   expect(matchesPurchase(bed,'Combo base Queen con colchón')).toBe(true);
   expect(matchesPurchase(table,'Set terraza para 6 personas')).toBe(false);
   expect(matchesPurchase(table,'Juego de comedor para 4 personas')).toBe(true);
+});
+
+it('keeps a product when the store omits the niche size and rejects one that publishes a larger size', () => {
+  const fridge = buildNatarundiProject('w', 'p').items.find((item) => item.id === 'i-refri')!;
+  expect(publishedDimensionsFit(fridge, undefined)).toBe(true);
+  expect(publishedDimensionsFit(fridge, { w: 0.6, d: 0.6 })).toBe(true);
+  expect(publishedDimensionsFit(fridge, { w: 0.9 })).toBe(false);
+  expect(publishedDimensionsFit(fridge, { h: 1.8 })).toBe(false);
 });

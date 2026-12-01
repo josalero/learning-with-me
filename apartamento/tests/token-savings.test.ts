@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { buildNatarundiProject } from '../src/domain/natarundi-catalog.js';
 import { fetchJsonLdOffers, fetchProductPage } from '../src/server/scrapers/fetchPage.js';
-import { clearVerificationCache, measureSpend, pricingRequest, reloadVerificationCache, verifyRequest } from '../src/server/agents/pricingRequest.js';
+import { clearVerificationCache, measureSpend, pricingRequest, quoteWithSpendLog, reloadVerificationCache, verifyRequest } from '../src/server/agents/pricingRequest.js';
 import { guideRulesFor } from '../src/server/agents/guideClassification.js';
 import { quoteItemOnDemand } from '../src/server/services/quoteOnDemand.js';
 import { householdRules, originalGuide, type HouseholdRule } from '../src/shared/householdGuide.js';
@@ -41,6 +41,32 @@ function online() {
 
 const microwaveRule = householdRules.find((rule) => rule.family === 'Microondas')!;
 const microwave = () => buildNatarundiProject('w', 'p').items.find(({ id }) => id === 'i-micro')!;
+
+it('logs the provider cost of a model call and the item total without the prompt', async () => {
+  online();
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, 'info').mockImplementation((line?: unknown) => { if (typeof line === 'string') lines.push(line); });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    usage: { cost: 0.00123456, prompt_tokens: 800, completion_tokens: 40 },
+    choices: [{ message: { content: '{}' } }],
+  })));
+  const entries = () => lines.map((line) => JSON.parse(line) as { msg?: string; kind?: string });
+
+  try {
+    await pricingRequest('instrucciones secretas', { articulo: 'Microondas' }, 'verify');
+    await expect(quoteWithSpendLog({ itemId: 'i-micro', tier: 'balanced' }, async () => {
+      await pricingRequest('instrucciones secretas', { articulo: 'Microondas' }, 'verify');
+      throw new Error('sin precio');
+    })).rejects.toThrow('sin precio');
+  } finally { spy.mockRestore(); }
+
+  const call = entries().find((entry) => entry.kind === 'call');
+  expect(call).toMatchObject({ msg: 'ai-spend', kind: 'call', mode: 'verify', usd: 0.001235, promptTokens: 800, completionTokens: 40 });
+  expect(JSON.stringify(call)).not.toContain('Microondas');
+  expect(entries().filter((entry) => entry.kind === 'item')).toEqual([
+    expect.objectContaining({ msg: 'ai-spend', itemId: 'i-micro', tier: 'balanced', outcome: 'failed', verify: 1, usd: 0.001235 }),
+  ]);
+});
 
 it('reuses a verified answer for identical input and asks again when the input changes', async () => {
   online();

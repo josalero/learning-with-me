@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { matchesPurchase } from '../../domain/product-match.js';
+import { matchesPurchase, publishedDimensionsFit } from '../../domain/product-match.js';
 import { productPageUrl } from '../../shared/quoteBasis.js';
 import { purchaseName } from '../../shared/showerEnclosure.js';
 import { productProvenance } from '../../shared/brands.js';
@@ -12,6 +12,7 @@ import { offlineReason } from '../agents/modelRouter.js';
 import { guideRulesFor } from '../agents/guideClassification.js';
 import { originalGuide, type HouseholdGuide, type householdRules } from '../../shared/householdGuide.js';
 import { assessOffers, findProductPages } from '../agents/pricingAgent.js';
+import { logAiSpend, quoteWithSpendLog, type ModelSpend } from '../agents/pricingRequest.js';
 import { fetchJsonLdOffers } from '../scrapers/fetchPage.js';
 import type { ParsedOffer } from '../scrapers/jsonld-offer.js';
 import { assertPublicHttpUrl, matchesStoreWebsite } from '../scrapers/ssrf-guard.js';
@@ -81,11 +82,7 @@ function storeLabel(storeName: string, seller?: string) {
 }
 
 function pricedOffer(offer: ParsedOffer, item: CatalogItem, tier: BudgetTier, usdCrcRate?: number) {
-  for (const axis of ['w', 'h', 'd'] as const) {
-    const maximum = item.dimsM?.[axis];
-    const measurement = offer.dimensions?.[axis];
-    if (maximum !== undefined && (measurement === undefined || measurement - maximum > 1e-6)) return;
-  }
+  if (!publishedDimensionsFit(item, offer.dimensions)) return;
   if (!matchesPurchase(item, offer.title, offer.description, tier)) return;
   if (isPurchaseSet(item) && !/\b(juego|set|kit|pack|paquete|combo|vajilla|bateria|piezas|pzas|pzs|pcs)\b/.test(normalizeSearch(offer.title))) return;
   const quote = offerToQuote(offer, usdCrcRate);
@@ -318,12 +315,14 @@ export async function quoteProjectItems(project: FurnishingProject, onActivity?:
   const pending = budgetQuoteJobs(project, scope, tier);
   const jobs = pending.entries();
   const results: (BudgetQuote & ({ quotes: LineItemQuote[] } | { reason: string; search?: QuoteSearch }))[] = [];
+  const spend: ModelSpend = { usd: 0, search: 0, verify: 0, cache: 0 };
+  const started = Date.now();
   for (const { item, tier } of pending) onActivity?.(quoteActivity(item, 'queued', 'En espera de cotización.', tier));
 
   async function worker() {
     for (const [index, { item, tier }] of jobs) {
       try {
-        const { quote, alternatives = [] } = await quoteItemOnDemand(item, { region: project.region, usdCrcRate: project.usdCrcRate, onActivity, stores, tier, guide });
+        const { quote, alternatives = [] } = await quoteWithSpendLog({ itemId: item.id, tier }, () => quoteItemOnDemand(item, { region: project.region, usdCrcRate: project.usdCrcRate, onActivity, stores, tier, guide }), spend);
         results[index] = { itemId: item.id, tier, quotes: [quote, ...alternatives] };
         onActivity?.(quoteActivity(item, 'saving', 'Precio verificado en ' + quote.storeName + '.', tier));
       } catch (error) {
@@ -335,6 +334,7 @@ export async function quoteProjectItems(project: FurnishingProject, onActivity?:
   }
 
   await Promise.all(Array.from({ length: Math.min(QUOTE_CONCURRENCY, pending.length) }, worker));
+  logAiSpend({ kind: 'batch', items: pending.length, ms: Date.now() - started, usd: Math.round(spend.usd * 1e6) / 1e6, search: spend.search, verify: spend.verify, cache: spend.cache });
   const items = new Map(project.items.map((item) => [item.id, item]));
   const saved: BudgetQuote[] = [];
   const failed: (BudgetQuote & { reason: string; search?: QuoteSearch })[] = [];
