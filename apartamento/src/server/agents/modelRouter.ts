@@ -6,7 +6,7 @@ export function resolveModelIds(mode: RoutingMode = 'BALANCED'): {
   critic: string;
 } {
   const economy = process.env.OPENROUTER_MODEL_ECONOMY || 'anthropic/claude-haiku-4.5';
-  const balanced = process.env.OPENROUTER_MODEL_BALANCED || 'google/gemini-2.5-flash';
+  const balanced = process.env.OPENROUTER_MODEL_BALANCED || 'google/gemini-3.8-flash';
   const frontier = process.env.OPENROUTER_MODEL_FRONTIER || 'anthropic/claude-sonnet-4';
 
   if (mode === 'ECONOMY') {

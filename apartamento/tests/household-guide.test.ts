@@ -8,6 +8,7 @@ import { seedHouseholdGuide } from '../src/server/db/seedHouseholdGuide.js';
 import { getDb } from '../src/server/db/client.js';
 import { registerGuideRoutes } from '../src/server/services/householdGuide.js';
 import { classifyOffer, guideRulesFor } from '../src/server/agents/guideClassification.js';
+import { clearVerificationCache } from '../src/server/agents/pricingRequest.js';
 import { originalGuide } from '../src/shared/householdGuide.js';
 import { buildNatarundiProject } from '../src/domain/natarundi-catalog.js';
 import { projectFromRow } from '../src/server/services/projects.js';
@@ -77,7 +78,7 @@ it('classifies from seller evidence alone and requires the highest proven grade 
     return Response.json({ choices: [{ message: { content: JSON.stringify({ evaluaciones }) } }] });
   });
   try {
-    const run = (tier: 'balanced' | 'premium') => classifyOffer(offer, [rule], tier, originalGuide);
+    const run = (tier: 'balanced' | 'premium') => { clearVerificationCache(); return classifyOffer(offer, [rule], tier, originalGuide); };
     expect(await run('premium')).toMatchObject({ classification: { version: '1.0', tier: 'premium', findings: [{ evidence: [rule.premium] }] } });
     expect(await run('balanced')).toMatchObject({ reason: expect.stringContaining('acredita gama alta') });
     proof = 'Atributo inventado';

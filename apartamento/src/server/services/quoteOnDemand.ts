@@ -7,15 +7,15 @@ import { isPurchaseSet } from '../../shared/purchaseUnit.js';
 import { normalizeSearch } from '../../shared/search.js';
 import { findSimanOffers, simanTerm } from '../scrapers/siman.js';
 import { budgetQuoteJobs, DEFAULT_BUDGET_TIER, primaryBudgetTier, quoteTier, quotesForTier } from '../../shared/budgetProfiles.js';
-import { QUOTE_CONCURRENCY, type BudgetQuote, type BudgetTier, type CatalogItem, type FurnishingProject, type LineItemQuote, type QuoteActivity, type QuoteSearch, type StoreRef } from '../../shared/types.js';
+import { ENOUGH_VERIFIED_OFFERS, QUOTE_CONCURRENCY, type BudgetQuote, type BudgetTier, type CatalogItem, type FurnishingProject, type LineItemQuote, type QuoteActivity, type QuoteSearch, type StoreRef } from '../../shared/types.js';
 import { offlineReason } from '../agents/modelRouter.js';
-import { classifyOffer, guideRulesFor } from '../agents/guideClassification.js';
+import { guideRulesFor } from '../agents/guideClassification.js';
 import { originalGuide, type HouseholdGuide, type householdRules } from '../../shared/householdGuide.js';
-import { findProductPages, verifyArticleDetails } from '../agents/pricingAgent.js';
+import { assessOffer, findProductPages } from '../agents/pricingAgent.js';
 import { fetchJsonLdOffers } from '../scrapers/fetchPage.js';
 import type { ParsedOffer } from '../scrapers/jsonld-offer.js';
 import { assertPublicHttpUrl, matchesStoreWebsite } from '../scrapers/ssrf-guard.js';
-import { HOME_STORES, SEED_STORES } from '../scrapers/stores-seed.js';
+import { HOME_STORES, SEED_STORES, storeSellsCategory } from '../scrapers/stores-seed.js';
 import { rankReviewedProducts, type PricedProduct } from './reviewRanking.js';
 
 export type QuoteMode = 'url' | 'agent';
@@ -81,18 +81,13 @@ async function verifiedOffer(offer: ParsedOffer, item: CatalogItem, tier: Budget
   if (isPurchaseSet(item) && !/\b(juego|set|kit|pack|paquete|combo|vajilla|bateria|piezas|pzas|pzs|pcs)\b/.test(normalizeSearch(offer.title))) return;
   const quote = offerToQuote(offer, usdCrcRate);
   if (!quote || quote.availability === 'out_of_stock') return;
-  const check = await verifyArticleDetails(item, tier, offer);
-  if (check.preferences === undefined) {
-    reasons.add(check.reason);
+  const assessment = await assessOffer(item, tier, offer, rules, guide);
+  if ('reason' in assessment) {
+    reasons.add(assessment.reason);
     return;
   }
-  const decision = await classifyOffer(offer, rules, tier, guide);
-  if ('reason' in decision) {
-    reasons.add(decision.reason);
-    return;
-  }
-  quote.classification = decision.classification;
-  return { quote, modelIds: offer.modelIds ?? [], preferences: check.preferences };
+  quote.classification = assessment.classification;
+  return { quote, modelIds: offer.modelIds ?? [], preferences: assessment.preferences };
 }
 
 async function quoteFromPage(url: string, item: CatalogItem, tier: BudgetTier, reasons: Set<string>, rules: typeof householdRules, guide: HouseholdGuide, usdCrcRate?: number, website?: URL) {
@@ -165,7 +160,8 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
     .filter((q) => q.basis === 'published').map((q) => q.productUrl);
   known.push(...(item.unclassifiedQuotes ?? []).map((quote) => quote.productUrl));
   known.push(...(item.previousProductUrlsByTier?.[tier] ?? []));
-  const stores = options.stores ?? [];
+  const registered = options.stores ?? [];
+  const stores = registered.filter((store) => storeSellsCategory(store.websiteUrl, item.category));
   const products: MatchedProduct[] = [];
   let checked = 0;
   async function discover(website?: URL) {
@@ -181,6 +177,7 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
   const covered = new Set<string>();
   async function worker() {
     for (const store of jobs) {
+      if (products.length >= ENOUGH_VERIFIED_OFFERS) return;
       const website = publicUrl(store.websiteUrl);
       let found: MatchedProduct[] = [];
       if (website) {
@@ -206,8 +203,11 @@ export async function quoteItemOnDemand(item: CatalogItem, options: QuoteOptions
     }
   }
   await Promise.all(Array.from({ length: Math.min(QUOTE_CONCURRENCY, stores.length) }, worker));
+  if (checked < stores.length) {
+    report('verifying', products.length + ' precios verificados · se omitieron ' + (stores.length - checked) + ' tiendas restantes.');
+  }
   const remaining = known.filter((url) => !covered.has(url));
-  if (!stores.length) remaining.push(...await discover());
+  if (!registered.length) remaining.push(...await discover());
   products.push(...await verifyCandidates(remaining, item, counts, tier, options.usdCrcRate));
   const eligible = products.filter((p) => productProvenance(p.quote.title, p.quote.brand) !== 'replica');
   const bestFit = Math.max(0, ...eligible.map((product) => product.preferences));

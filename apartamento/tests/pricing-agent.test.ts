@@ -6,18 +6,28 @@ import { applyDemoQuotes } from '../src/domain/demo-quotes.js';
 import { householdRules, type HouseholdRule } from '../src/shared/householdGuide.js';
 import { quotesForTier } from '../src/shared/budgetProfiles.js';
 import { QUOTE_CONCURRENCY, type QuoteActivity } from '../src/shared/types.js';
+import { clearVerificationCache } from '../src/server/agents/pricingRequest.js';
 
 vi.mock('../src/server/scrapers/fetchPage.js', () => ({ fetchJsonLdOffers: vi.fn(), fetchProductReviews: vi.fn() }));
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.resetAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.resetAllMocks(); clearVerificationCache(); });
 
-function guideResponse(query: { reglas?: HouseholdRule[]; ficha?: string }) {
-  if (!query.reglas) return;
-  const evaluaciones = query.reglas.map((rule) => ({
+type ModelQuery = { reglas?: HouseholdRule[]; ficha?: string; articulo?: string };
+
+function reply(content: unknown) {
+  return Response.json({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) } }] });
+}
+
+function guideEvaluations(query: ModelQuery) {
+  return (query.reglas ?? []).map((rule) => ({
     familia: rule.family, pendiente: '', contradiccion: '',
     ...Object.fromEntries((['economy', 'balanced', 'premium'] as const).map((tier) =>
       [tier, query.ficha?.includes(rule[tier]) ? [rule[tier]] : []])),
   }));
-  return Response.json({ choices: [{ message: { content: JSON.stringify({ evaluaciones }) } }] });
+}
+
+function guideResponse(query: ModelQuery) {
+  if (!query.reglas || query.articulo) return;
+  return reply({ evaluaciones: guideEvaluations(query) });
 }
 
 function publishedAttributes(families: string[], tier: 'balanced' | 'premium' = 'balanced') {
@@ -51,7 +61,7 @@ it('searches using specs from the selected tier and gives its verified matches p
         evidenciaRequisitos: wood ? ['queen', 'madera', 'Respaldo alto.'] : ['queen'],
         evidenciaPreferencias: [], evidenciaColor: 'color: Nogal',
       };
-      return Response.json({ choices: [{ message: { content: JSON.stringify(assessment) } }] });
+      return reply({ ...assessment, evaluaciones: guideEvaluations(query) });
     }
     expect(query.tipoRequerido).toBe('Queen');
     expect(query.color).toBe('Nogal');
@@ -68,7 +78,7 @@ it('searches using specs from the selected tier and gives its verified matches p
     review: { rating: 4.8, count: 50, sourceUrl: productUrl },
   }]);
   const result = await quoteItemOnDemand(item, { tier: 'balanced' });
-  expect(search).toHaveBeenCalledTimes(4);
+  expect(search).toHaveBeenCalledTimes(3);
   expect(result.alternatives).toEqual([]);
   expect(result.quote).toMatchObject({ productUrl: preferred, description: 'Respaldo alto.', tier: 'balanced' });
 });
@@ -238,8 +248,8 @@ it('keeps a supplied URL pending when its published evidence cannot confirm the 
     if (guide) return guide;
     expect(query.descripcion).toBe(item.descriptionsByTier?.premium);
     expect(query.ficha).not.toContain('ABC-9000');
-    const verdict = { requisitosSinConfirmar: [], evidenciaRequisitos: ['ABC-9000'], evidenciaPreferencias: [] };
-    return Response.json({ choices: [{ message: { content: JSON.stringify(verdict) } }] });
+    const verdict = { requisitosSinConfirmar: [], evidenciaRequisitos: ['ABC-9000'], evidenciaPreferencias: [], evaluaciones: guideEvaluations(query) };
+    return reply(verdict);
   });
   vi.stubGlobal('fetch', verifier);
   await expect(quoteItemOnDemand(item, { productUrl, tier: 'premium' })).rejects.toThrow('verificar los requisitos');
@@ -267,11 +277,11 @@ it('prefers a confirmed style within the selected tier even when a cheaper produ
     const guide = guideResponse(query);
     if (guide) return guide;
     expect(JSON.stringify(query)).not.toContain('pino');
-    const content = request.tools ? [plain, hotel].join('\n') : JSON.stringify({
+    return reply(request.tools ? [plain, hotel].join('\n') : {
       requisitosSinConfirmar: [], evidenciaRequisitos: ['Cama King'],
       evidenciaPreferencias: query.ficha.includes('hotelero') ? ['Diseño hotelero.'] : [],
+      evaluaciones: guideEvaluations(query),
     });
-    return Response.json({ choices: [{ message: { content } }] });
   }));
   const result = await quoteItemOnDemand(item, { tier: 'balanced' });
   expect(result.quote.productUrl).toBe(hotel);
@@ -287,8 +297,9 @@ it('does not accept an otherwise compatible direct link when the selected color 
   const item = { ...buildNatarundiProject('ws', 'p').items[1]!, color: 'Beige' };
   const productUrl = 'https://tienda.example.cr/microondas-negro';
   vi.mocked(fetchJsonLdOffers).mockResolvedValue([{ productUrl, title: 'Microondas', priceCrc: 30000, attributes: ['color: negro'] }]);
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ choices: [{ message: { content: JSON.stringify({
+  vi.stubGlobal('fetch', vi.fn(async (_url, options: RequestInit) => reply({
     requisitosSinConfirmar: [], evidenciaRequisitos: ['Microondas'], evidenciaPreferencias: [], evidenciaColor: 'color: beige',
-  }) } }] })));
+    evaluaciones: guideEvaluations(JSON.parse(JSON.parse(String(options.body)).messages[1].content)),
+  })));
   await expect(quoteItemOnDemand(item, { productUrl })).rejects.toThrow('Color por confirmar');
 });

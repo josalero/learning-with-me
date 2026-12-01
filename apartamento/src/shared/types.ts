@@ -180,6 +180,7 @@ export type ReviewSnapshot = ReviewResult & {
 export type ReviewHistoryPage = { runs: ReviewSnapshot[]; nextCursor?: string };
 
 export const QUOTE_CONCURRENCY = 3;
+export const ENOUGH_VERIFIED_OFFERS = 3;
 
 export type BudgetQuote = { itemId: string; tier: BudgetTier };
 

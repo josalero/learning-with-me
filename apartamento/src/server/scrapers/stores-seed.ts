@@ -1,5 +1,23 @@
 import type { StoreRef } from '../../shared/types.js';
 
+const CATALOG_CATEGORIES = ['electrodomesticos', 'menaje', 'mobiliario', 'climatizacion', 'electronica', 'textil', 'acabados', 'exterior'];
+
+/** Specialist retailers by domain. Stores not listed here, and categories outside the catalog, are searched for every item. */
+const SPECIALIST_CATEGORIES: Record<string, string[]> = {
+  'glassmarcr.com': ['acabados'],
+  'fantini.cr': ['mobiliario'],
+  'nalakalu.com': ['mobiliario', 'exterior', 'textil'],
+  'crateandbarrel.co.cr': ['mobiliario', 'menaje', 'textil', 'exterior', 'acabados'],
+};
+
+export function storeSellsCategory(websiteUrl: string, category: string) {
+  if (!CATALOG_CATEGORIES.includes(category)) return true;
+  let host: string;
+  try { host = new URL(websiteUrl).hostname.toLowerCase().replace(/^www\./, ''); }
+  catch { return true; }
+  return SPECIALIST_CATEGORIES[host]?.includes(category) ?? true;
+}
+
 export const HOME_STORES: StoreRef[] = [
   { id: 'cemaco-cr', name: 'Cemaco Costa Rica', region: 'san-jose', websiteUrl: 'https://www.cemaco.co.cr/', probeKind: 'json_ld' },
   { id: 'crate-barrel-cr', name: 'Crate & Barrel Costa Rica', region: 'san-jose', websiteUrl: 'https://www.crateandbarrel.co.cr/', probeKind: 'shopify' },
