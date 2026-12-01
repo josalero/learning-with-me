@@ -88,6 +88,18 @@ it('classifies from seller evidence alone and requires the highest proven grade 
   } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
 });
 
+it('prices the piece named on a combo sheet and does not require the missing piece', () => {
+  const mattress = originalGuide.rules.find((rule) => rule.family === 'Colchón')!;
+  const base = originalGuide.rules.find((rule) => rule.family === 'Base de cama')!;
+  const evidence = `Colchón queen. ${mattress.economy}`;
+  const row = (rule: typeof mattress, proof: string[]) => ({
+    familia: rule.family, premium: [], balanced: [], economy: proof, pendiente: '', contradiccion: '',
+  });
+  expect(classificationFrom([row(mattress, [mattress.economy]), row(base, [])], evidence, [mattress, base], 'premium', originalGuide)).toMatchObject({
+    classification: { findings: [{ family: 'Colchón', rule: mattress.economy }] },
+  });
+});
+
 it('accepts a lower proven grade on a stricter budget and still rejects a higher grade', () => {
   const rule = originalGuide.rules[0]!;
   const row = (level: 'economy' | 'premium', proof: string) => [{

@@ -299,6 +299,7 @@ it('identifies the guide family of itemized and catalog names without asking the
   expect(await families('Sofá cama o sofá + futón')).toEqual(['Sofá cama']);
   expect(await families('TV smart 43–50"')).toEqual(['Televisor']);
   expect(await families('Televisor para dormitorio')).toEqual(['Televisor']);
+  expect(await families('Juego de toallas')).toEqual(['Toalla de baño y de mano']);
 });
 
 it('returns no rule for a multi-family alias when the guide lacks one of its families', async () => {

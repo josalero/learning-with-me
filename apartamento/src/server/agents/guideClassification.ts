@@ -25,6 +25,7 @@ const aliasPatterns: [RegExp, string[]][] = [
   [/^mesa (?:de )?comedor \+ sillas\b/, ['Mesa de comedor', 'Sillas y bancos']],
   [/^sofa cama\b/, ['Sofá cama']],
   [/^(?:tv|televisor)\b/, ['Televisor']],
+  [/^juego de toallas$/, ['Toalla de baño y de mano']],
 ];
 
 function aliasFamilies(name: string) {
@@ -78,12 +79,29 @@ export type OfferClassification = { classification: NonNullable<LineItemQuote['c
 
 export const unverifiedClassification = 'Sin clasificar. No se pudo verificar la evidencia de la ficha con la guía.';
 
+/** A combo is priced from the piece the sheet describes, so a mattress does not also have to prove the bed base. */
+export function familiesOnSheet(rules: HouseholdRule[], evidence: string) {
+  if (rules.length < 2) return rules;
+  const text = normalizeSearch(evidence);
+  const mentioned = rules.filter((rule) => {
+    switch (rule.family) {
+      case 'Colchón': return /\bcolchon(?:es)?\b|\bmattress\b/.test(text);
+      case 'Base de cama': return /\b(?:base de cama|somier|box)\b/.test(text);
+      case 'Mesa de comedor': return /\b(?:mesa|comedor)\b/.test(text);
+      case 'Sillas y bancos': return /\b(?:sillas?|bancos?|taburetes?|butacos?)\b/.test(text);
+      default: return true;
+    }
+  });
+  return mentioned.length ? mentioned : rules;
+}
+
 export function classificationFrom(evaluaciones: z.infer<typeof evaluations>, evidence: string, rules: HouseholdRule[], tier: BudgetTier,
   guide: HouseholdGuide): OfferClassification {
   const findings = [];
-  if (evaluaciones.length !== rules.length) return { reason: 'Sin clasificar. Faltan reglas por comprobar.' };
+  const applicable = familiesOnSheet(rules, evidence);
+  if (!applicable.every((rule) => evaluaciones.some((row) => row.familia === rule.family))) return { reason: 'Sin clasificar. Faltan reglas por comprobar.' };
   let proven: BudgetTier = tier;
-  for (const rule of rules) {
+  for (const rule of applicable) {
     const entry = evaluaciones.find((row) => row.familia === rule.family);
     if (!entry) return { reason: 'Sin clasificar. Falta evaluar ' + rule.family + '.' };
     if (entry.contradiccion) return { reason: 'En revisión. ' + entry.contradiccion };

@@ -3,7 +3,7 @@ import { matchesShowerEnclosure } from '../shared/showerEnclosure.js';
 import type { BudgetTier, CatalogItem } from '../shared/types.js';
 
 export function namesTelevision(value: string) {
-  return /^(?:(?:smart )?tv|televisor|pantalla)\b/.test(normalizeSearch(value));
+  return /\b(?:tv|televisor|pantalla)\b/.test(normalizeSearch(value));
 }
 
 export function isTelevisionRequest(item: CatalogItem) {
@@ -36,8 +36,8 @@ export function matchesPurchase(item: CatalogItem, title: string, description = 
   const enclosure = matchesShowerEnclosure(item, tier, name, evidence);
   if (enclosure !== undefined) return enclosure;
   if (isTelevisionRequest(item)) {
-    return namesTelevision(title) && !/^(?:pantalla|tv|televisor) (?:de repuesto|para reemplazo)\b/.test(name)
-      && (!!item.articleType || item.id !== 'i-tv' || /\b(4[3-9]|50)\b/.test(evidence));
+    return namesTelevision(title) && !/\b(?:repuesto|reemplazo)\b/.test(name)
+      && (!!item.articleType || item.id !== 'i-tv' || /\b(?:4[3-9]|50)\b/.test(evidence));
   }
   switch (item.id) {
     case 'i-laundry-tower': {
@@ -53,27 +53,28 @@ export function matchesPurchase(item: CatalogItem, title: string, description = 
     case 'i-dryer': return /^secadora/.test(name) && !/cabello|pelo/.test(name);
     case 'i-fan-kitchen':
     case 'i-fan-master':
-    case 'i-fan-living': return /^(abanico|ventilador)/.test(name) && /techo|plafon/.test(evidence);
+    case 'i-fan-living': return /\b(?:abanico|ventilador)\b/.test(name) && /techo|plafon/.test(evidence) && !/\b(?:pedestal|de piso|de pared)\b/.test(name);
     case 'i-sofa': return /sofa/.test(name) && /cama|futon/.test(evidence);
     case 'i-terrace-set': return /juego|set|conjunto/.test(name) && /exterior|terraza|patio|jardin/.test(evidence);
     case 'i-cookware-vajilla':
       return /\bvajillas?\b/.test(name) && !/\bcubiertos?\b/.test(name)
         && (/\b(platos?|tazones?|cuencos?|tazas?)\b/.test(evidence) || !/\b(cubiertos?|tenedores?|cuchillos?|cucharillas?)\b/.test(evidence));
     case 'i-master-bed':
-    case 'i-br2-bed': return /\b(colchon|mattress)\b/.test(name) && /\b(cama|base)\b/.test(name)
-      && (item.id === 'i-master-bed' ? /queen/ : /matrimonial|full|queen/).test(name);
+    case 'i-br2-bed': return /\b(?:colchon|mattress)\b/.test(name)
+      && (item.id === 'i-master-bed' ? /\bqueen\b/ : /\b(?:matrimonial|full|queen)\b/).test(evidence)
+      && !/\b(?:sofa|inflable)\b/.test(name);
     case 'i-br3-bed': return /\b(cama|litera|camarote|base)\b/.test(name) && /individual|twin|litera|camarote|unipersonal/.test(evidence) && !/sofa|inflable/.test(name);
     case 'i-br3-desk': return /repisa|(?:escritorio.*(?:plegable|abatible))|(?:(?:plegable|abatible).*escritorio)/.test(name);
-    case 'i-dining-set': return /comedor/.test(name) && /4|6|cuatro|seis/.test(evidence) && !/exterior|terraza|jardin/.test(name);
-    case 'i-island-stools': return /taburete|(?:silla|banco).*(?:bar|desayunador|alto|alta)/.test(name);
-    case 'i-cookware-utensilios': return /utensilio/.test(name) && !/parrilla|barbacoa|asador/.test(name);
+    case 'i-dining-set': return /comedor/.test(name) && !/exterior|terraza|jardin/.test(name);
+    case 'i-island-stools': return /taburete|butaco|(?:silla|banco).*(?:bar|desayunador|alto|alta)/.test(name);
+    case 'i-cookware-utensilios': return /utensilio|espatula|cucharon|pinza/.test(name) && !/parrilla|barbacoa|asador/.test(name);
     case 'i-cookware-sarten': return /sarten/.test(name) && /antiadherente|non.?stick/.test(evidence) && !/juego|\bset\b|electrico/.test(name);
-    case 'i-cookware-cubiertos': return /cubiertos/.test(name) && !/infantil|plastico|parrilla|bbq/.test(name) && /cuchara|tenedor.*cuchillo|(?:16|20|24|30|48|60)\s*(?:piezas|pcs|pzs)/.test(evidence);
-    case 'i-cookware-ollas': return /ollas|bateria/.test(name) && /tapas?|lids?/.test(evidence);
+    case 'i-cookware-cubiertos': return /cubiertos/.test(name) && !/infantil|plastico|parrilla|bbq/.test(name);
+    case 'i-cookware-ollas': return /ollas|bateria/.test(name);
     case 'i-linens-sabanas-queen': return /sabana/.test(name) && /queen/.test(name);
     case 'i-linens-sabanas-individual': return /sabana/.test(name) && /individual|twin/.test(name);
     case 'i-linens-sabanas-dormitorio-2': return /sabana/.test(name) && /full|matrimonial|queen/.test(name);
-    case 'i-linens-toallas': return /toallas?/.test(name) && /bano|cuerpo/.test(evidence) && !/bebe|infantil|cocina/.test(name) && !/^juego de toallas faciales|^set de toallas faciales/.test(name);
+    case 'i-linens-toallas': return /toallas?/.test(name) && !/bebe|infantil|cocina/.test(name) && !/^juego de toallas faciales|^set de toallas faciales/.test(name);
     case 'i-bath-showerhead': return /cabeza|cabezal|regadera/.test(name) && /ducha|regadera/.test(name);
     case 'i-bath-soapdish': return /jabonera/.test(name);
     case 'i-bath-sets': return /ducha|regadera/.test(evidence) && /jabonera/.test(evidence) && /cortina/.test(evidence);

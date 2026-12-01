@@ -17,10 +17,17 @@ it('rejects a frame without its mattress and outdoor dining sets for the indoor 
   const items = buildNatarundiProject('w', 'p').items;
   const bed = items.find(i => i.id === 'i-master-bed')!;
   const table = items.find(i => i.id === 'i-dining-set')!;
+  const fan = items.find(i => i.id === 'i-fan-kitchen')!;
+  const tv = items.find(i => i.id === 'i-tv')!;
   expect(matchesPurchase(bed,'Cama queen Kaia')).toBe(false);
+  expect(matchesPurchase(bed,'Colchón queen')).toBe(true);
   expect(matchesPurchase(bed,'Combo base Queen con colchón')).toBe(true);
   expect(matchesPurchase(table,'Set terraza para 6 personas')).toBe(false);
-  expect(matchesPurchase(table,'Juego de comedor para 4 personas')).toBe(true);
+  expect(matchesPurchase(table,'Juego de comedor')).toBe(true);
+  expect(matchesPurchase(fan,'Ventilador de pedestal')).toBe(false);
+  expect(matchesPurchase(fan,'Hunter Ventilador de techo 52 pulgadas')).toBe(true);
+  expect(matchesPurchase(tv,'Samsung Smart TV 50 pulgadas')).toBe(true);
+  expect(matchesPurchase(tv,'Samsung Smart TV 55 pulgadas')).toBe(false);
 });
 
 it('keeps a product when the store omits the niche size and rejects one that publishes a larger size', () => {
